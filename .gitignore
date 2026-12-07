@@ -1,0 +1,14 @@
+node_modules/
+data/
+**/cmf.env
+**/*.env
+!**/*.env.example
+*.exe
+*.asar
+*.asar.bak*
+.ssh/
+session.json
+**/*secret*
+**/*proof*.json
+.DS_Store
+Thumbs.db

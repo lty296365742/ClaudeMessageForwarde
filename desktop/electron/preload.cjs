@@ -1,0 +1,15 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("desktop", {
+  getSession: () => ipcRenderer.invoke("session:get"),
+  setSession: (session) => ipcRenderer.invoke("session:set", session),
+  clearToken: () => ipcRenderer.invoke("session:clear-token"),
+  getSettings: () => ipcRenderer.invoke("settings:get"),
+  setSettings: (settings) => ipcRenderer.invoke("settings:set", settings),
+  discoverConsoles: () => ipcRenderer.invoke("consoles:discover"),
+  getLiveWindowStatus: () => ipcRenderer.invoke("windows:live-status"),
+  installPermissionHook: () => ipcRenderer.invoke("hook:install"),
+  minimize: () => ipcRenderer.invoke("window:minimize"),
+  maximize: () => ipcRenderer.invoke("window:maximize"),
+  close: () => ipcRenderer.invoke("window:close"),
+});

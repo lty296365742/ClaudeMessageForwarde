@@ -1,0 +1,7 @@
+{
+  "name": "claudemessageforwarde",
+  "productName": "ClaudeMessageForwarde",
+  "version": "0.3.0",
+  "private": true,
+  "main": "electron/main.cjs"
+}
