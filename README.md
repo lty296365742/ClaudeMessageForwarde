@@ -1,19 +1,64 @@
 # ClaudeMessageForwarde
 
-把 Claude Code 的权限与审批请求，从一台 Windows 电脑转发到手机优先的网页，以及本机桌面应用上处理。你在网页或桌面端做出的决定，通过 Claude Code 官方的 PermissionRequest 钩子写回，而不是在电脑上模拟点击。
+ClaudeMessageForwarde 面向在 Windows 上使用 Claude Code、希望在手机或本机桌面窗口里处理审批的人。它把权限请求和问答转发到同一局域网中的手机网页，以及本机一个 400×800 的桌面窗口。你点同意或拒绝之后，决定通过 Claude Code 官方的 PermissionRequest 钩子写回。
 
-手机与电脑在同一局域网时，可以用手机浏览器完成审批。
+## 功能演示
 
-## 仓库结构
+Claude Code 出现权限或问答提示后，官方 PermissionRequest 钩子把请求交给本机 API。手机网页或桌面应用列出待处理项。你同意或拒绝后，决定再经这个钩子写回 Claude Code。
 
-| 目录 | 内容 |
-| --- | --- |
-| `api/` | Fastify API，使用 SQLite 保存账号与审批记录。入口是 `api/server.cjs`，用 `api/start-api.bat` 启动。 |
-| `web/` | Next.js 静态导出（`web/web/`）以及小型静态文件服务器 `web/web-server.cjs`，用 `web/start-web.bat` 启动。 |
-| `desktop/` | Electron 0.3.0。主进程在 `desktop/electron/`，界面在 `desktop/dist/`。桌面应用连接本机 API。 |
-| `hooks/` | PowerShell PermissionRequest 钩子 `hooks/cmf-permission-request.ps1`，以及注册模块 `hooks/register-hook.cjs`。 |
+```mermaid
+flowchart LR
+  prompt["Claude Code 权限提示"] --> hook["PermissionRequest 钩子"]
+  hook --> api["本机 API"]
+  api --> client["手机网页或桌面应用"]
+  client --> back["决定经钩子写回"]
+```
 
-## 本地运行
+会话列表上的标记：
+
+- 绿点：已绑定的窗口开着
+- 红点：已绑定的窗口已关闭
+- 灰点：尚未关联到本机窗口
+- 黄色气泡：该会话有待审批
+
+当前没有待审批时，列表底部会写「这个会话现在没有审批。」桌面窗口可以选择手动或自动关联，并发现本机上的 PowerShell 会话。
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/images/web-session-list.png"><img src="docs/images/web-session-list.png" alt="手机网页：已关联会话列表，含窗口状态点和待审批气泡" width="280"></a>
+      <br>
+      手机网页：已关联会话。底部提示当前没有审批。
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/images/web-approval-question.png"><img src="docs/images/web-approval-question.png" alt="手机网页：AskUserQuestion 问答审批，底部为同意和拒绝" width="280"></a>
+      <br>
+      手机网页：AskUserQuestion 问答审批，可同意或拒绝。
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/images/desktop-session-list.png"><img src="docs/images/desktop-session-list.png" alt="桌面应用：手动或自动关联、发现本机会话，以及已关联列表" width="280"></a>
+      <br>
+      桌面应用：手动 / 自动关联、发现本机会话，以及已关联列表。
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/images/desktop-approval.png"><img src="docs/images/desktop-approval.png" alt="桌面应用：一次 Read 请求的审批，底部为同意和拒绝" width="280"></a>
+      <br>
+      桌面应用：一次 Read 请求的审批，可同意或拒绝。
+    </td>
+  </tr>
+</table>
+
+## 主要特性
+
+- 手机网页和桌面应用登录同一套账号，处理同一批审批。
+- 工具权限（例如 Read）和问答审批（AskUserQuestion）都可以同意或拒绝。
+- 桌面应用可以手动或自动关联本机 PowerShell 窗口，先发现再关联所选会话，也可以删除已有关联。删除只取消关联，不会同意或拒绝仍在等待的审批。
+- 绿点、红点、灰点分别表示绑定窗口开着、已关闭、尚未关联到本机窗口。黄色气泡表示该会话有待审批。
+- 决定经官方 PermissionRequest 钩子写回。钩子失败时配置为 `onFailure: "block"`。
+
+## 快速开始
 
 在 Windows 上使用便携 Node.js 22，不要使用 Node.js 24。`start-api.bat` 和 `start-web.bat` 会优先查找同目录下的 `node-v22.23.5-win-x64\node.exe` 或 `node-v22-win-x64\node.exe`。系统 PATH 里的 Node 只有主版本是 22 时才会被使用。本仓库不附带 Node。
 
@@ -29,6 +74,16 @@
 手机访问时，把 API 指到电脑的局域网地址。可以修改 `web/web/cmf-config.json` 里的 `apiBase`，或在页面地址后加上 `?api=http://<电脑局域网IPv4>:8787`。电脑本机浏览器可以继续使用默认的 `http://127.0.0.1:8787`。
 
 更完整的 Windows 部署步骤见 [部署说明.md](部署说明.md)。
+
+## 仓库结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `api/` | Fastify API，使用 SQLite 保存账号与审批记录。入口是 `api/server.cjs`，用 `api/start-api.bat` 启动。 |
+| `web/` | Next.js 静态导出（`web/web/`）以及小型静态文件服务器 `web/web-server.cjs`，用 `web/start-web.bat` 启动。 |
+| `desktop/` | Electron 0.3.0。主进程在 `desktop/electron/`，界面在 `desktop/dist/`。桌面应用连接本机 API。 |
+| `hooks/` | PowerShell PermissionRequest 钩子 `hooks/cmf-permission-request.ps1`，以及注册模块 `hooks/register-hook.cjs`。 |
+| `docs/images/` | 上文功能演示使用的截图。 |
 
 ## 钩子
 
