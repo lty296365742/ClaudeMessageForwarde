@@ -18,11 +18,22 @@ if ([string]::IsNullOrWhiteSpace($raw)) { exit 1 }
 $call = $raw | ConvertFrom-Json
 if ($null -eq $call.tool_name) { exit 1 }
 
-$sessionPath = Join-Path $env:APPDATA '@cmf\desktop\session.json'
-if (-not (Test-Path -LiteralPath $sessionPath)) { exit 1 }
-$sessionBytes = [System.IO.File]::ReadAllBytes($sessionPath)
-$session = $utf8.GetString($sessionBytes) | ConvertFrom-Json
-if ([string]::IsNullOrWhiteSpace($session.token) -or [string]::IsNullOrWhiteSpace($session.serverUrl)) { exit 1 }
+$sessionCandidates = @(
+  (Join-Path $env:APPDATA 'ClaudeMessageForwarde\session.json'),
+  (Join-Path $env:APPDATA '@cmf\desktop\session.json')
+)
+$session = $null
+foreach ($candidate in $sessionCandidates) {
+  if (-not (Test-Path -LiteralPath $candidate)) { continue }
+  try {
+    $parsed = $utf8.GetString([System.IO.File]::ReadAllBytes($candidate)) | ConvertFrom-Json
+    if (-not [string]::IsNullOrWhiteSpace($parsed.token) -and -not [string]::IsNullOrWhiteSpace($parsed.serverUrl)) {
+      $session = $parsed
+      break
+    }
+  } catch { }
+}
+if ($null -eq $session) { exit 1 }
 
 $toolName = [string]$call.tool_name
 $deniedByRule = $false
