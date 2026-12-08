@@ -385,11 +385,18 @@
     const error = el("p", "cmf-summary-fail");
     error.setAttribute("data-testid", "summary-key-error");
     const foot = el("div", "cmf-key-modal-foot");
+    const testBtn = button("测试连接", "summary-key-test");
+    testBtn.className = "cmf-summary-test";
+    testBtn.addEventListener("click", () => void testConnection(state, { provider, model, secret, url }, testBtn));
     if (state.mode === "edit") {
+      const left = el("div", "cmf-key-modal-left");
       const remove = button("删除", "summary-key-delete");
       remove.className = "cmf-summary-delete";
       remove.addEventListener("click", () => void removeKey(state.item));
-      foot.appendChild(remove);
+      left.append(remove, testBtn);
+      foot.appendChild(left);
+    } else {
+      foot.appendChild(testBtn);
     }
     const actions = el("div", "cmf-key-modal-actions");
     const cancel = button("取消", "summary-key-cancel");
@@ -505,13 +512,18 @@
       const bridge = typeof window !== "undefined" ? window.desktop : null;
       if (!shouldOfferCcSwitchImport(ctx, bridge)) {
         setSyncing(false);
-        showToast("fail", "同步失败，未找到 CC Switch 数据");
+        showToast("fail", "无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key");
         return;
       }
       const result = await bridge.importCcSwitchOnce();
-      if (!result || result.ok === false || !result.entries || !result.entries.length) {
+      if (!result || result.ok === false) {
         setSyncing(false);
-        showToast("fail", "同步失败，未找到 CC Switch 数据");
+        showToast("fail", "无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key");
+        return;
+      }
+      if (!result.entries || !result.entries.length) {
+        setSyncing(false);
+        showToast("fail", "未找到可用的CC switch数据");
         return;
       }
       const saved = await request("POST", "/api/v1/summary/keys/bulk", { items: result.entries });
@@ -519,7 +531,7 @@
       await tick();
       setSyncing(false);
       if (!created) {
-        showToast("fail", "同步失败，未找到 CC Switch 数据");
+        showToast("fail", "未找到可用的CC switch数据");
         return;
       }
       const fresh = cache.keys.find((item) => !before.has(item.id));
@@ -531,7 +543,27 @@
       showToast("ok", `已导入 ${created} 条密钥`);
     } catch {
       setSyncing(false);
-      showToast("fail", "同步失败，未找到 CC Switch 数据");
+      showToast("fail", "无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key");
+    }
+  }
+
+  async function testConnection(state, fields, testBtn) {
+    if (testBtn) testBtn.disabled = true;
+    try {
+      const body = {
+        provider: fields.provider.value,
+        modelName: fields.model.value,
+        requestUrl: fields.url.value,
+      };
+      if (state.secretReal && fields.secret.value) body.apiKey = fields.secret.value;
+      else if (state.item) body.keyId = state.item.id;
+      else body.apiKey = fields.secret.value;
+      const result = await request("POST", "/api/v1/summary/keys/test", body);
+      showToast(result && result.ok ? "ok" : "fail", result && result.ok ? "连接成功" : "连接失败");
+    } catch {
+      showToast("fail", "连接失败");
+    } finally {
+      if (testBtn) testBtn.disabled = false;
     }
   }
 
@@ -545,7 +577,13 @@
     if (!toast) return;
     toast.hidden = false;
     toast.className = `cmf-toast is-${kind}`;
-    toast.textContent = text;
+    toast.replaceChildren();
+    const mark = document.createElement("span");
+    mark.className = `cmf-toast-mark is-${kind}`;
+    mark.textContent = kind === "ok" ? "✓" : "×";
+    const label = document.createElement("span");
+    label.textContent = text;
+    toast.append(mark, label);
     toast.setAttribute("data-state", kind);
     clearTimeout(window.__cmfToastTimer);
     window.__cmfToastTimer = setTimeout(() => {
@@ -744,6 +782,9 @@
       ".cmf-key-input input,.cmf-key-input select{flex:1;min-width:0;border:0;background:transparent;color:#141413;font-size:14px;outline:none}",
       ".cmf-summary-eye{flex:0 0 auto;border:0;background:transparent;color:#5E5D59;font-size:12px;cursor:pointer}",
       ".cmf-key-modal-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px}",
+      ".cmf-key-modal-left{display:flex;align-items:center;gap:12px}",
+      ".cmf-summary-test{border:0;background:transparent;color:#141413;font-size:14px;padding:0;cursor:pointer;text-decoration:none}",
+      ".cmf-summary-test:disabled{opacity:.45}",
       ".cmf-key-modal-actions{display:flex;gap:8px;margin-left:auto}",
       ".cmf-summary-ghost,.cmf-summary-save,.cmf-summary-delete{border:0;cursor:pointer;font-size:14px}",
       ".cmf-summary-ghost,.cmf-summary-save{height:36px;padding:0 16px;border-radius:999px}",
@@ -759,9 +800,10 @@
       ".cmf-sync-spin{width:28px;height:28px;border:3px solid #E6E4DC;border-top-color:#141413;border-radius:999px;animation:cmf-spin .8s linear infinite}",
       ".cmf-sync-label{margin:0;font-size:13px;color:#141413}",
       "@keyframes cmf-spin{to{transform:rotate(360deg)}}",
-      ".cmf-toast{position:fixed;left:50%;bottom:22px;z-index:110;transform:translateX(-50%);max-width:calc(100% - 32px);padding:10px 14px;border-radius:999px;background:#141413;color:#fff;font-size:13px;line-height:1.3;white-space:nowrap}",
-      ".cmf-toast.is-ok{background:#141413}",
-      ".cmf-toast.is-fail{background:#8d342c}",
+      ".cmf-toast{position:fixed;left:50%;bottom:22px;z-index:110;transform:translateX(-50%);display:flex;align-items:center;gap:8px;max-width:calc(100% - 32px);padding:10px 14px;border-radius:999px;background:#141413;color:#fff;font-size:13px;line-height:1.3;white-space:nowrap}",
+      ".cmf-toast-mark{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:999px;font-size:12px;font-weight:700;color:#fff}",
+      ".cmf-toast-mark.is-ok{background:#1f7a3a}",
+      ".cmf-toast-mark.is-fail{background:#c44536}",
       ".cmf-summary-hint,.cmf-summary-label{color:#5E5D59}",
       ".cmf-summary-area{margin:8px 0 0;padding:8px 10px;border-radius:12px;background:#fff}",
       ".cmf-summary-label{margin:0 0 4px;font-size:12px;font-weight:600}",

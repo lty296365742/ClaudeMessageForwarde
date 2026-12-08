@@ -421,6 +421,51 @@ test("real provider calls are logged once and the key stays out of logs and deci
   }
 });
 
+test("key test-connection does not log the secret or send approval text", async () => {
+  const original = global.fetch;
+  let seenBody = "";
+  let seenAuth = "";
+  global.fetch = async (_url, options) => {
+    seenAuth = options.headers.authorization;
+    seenBody = options.body;
+    return new Response("{}", { status: 200 });
+  };
+  const { app, dataDir, lines } = await createApp({ captureLogs: true });
+  try {
+    const { token } = await register(app, "probeuser");
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/v1/summary/keys",
+      ...auth(token, { provider: "deepseek", note: "工作常用", modelName: "deepseek-chat", apiKey: SECRET }),
+    });
+    const keyId = created.json().item.id;
+    lines.length = 0;
+    const ok = await app.inject({
+      method: "POST",
+      url: "/api/v1/summary/keys/test",
+      ...auth(token, { provider: "deepseek", modelName: "deepseek-chat", requestUrl: "https://api.deepseek.com/chat/completions", keyId }),
+    });
+    assert.equal(ok.statusCode, 200);
+    assert.deepEqual(ok.json(), { ok: true });
+    assert.equal(JSON.stringify(ok.json()).includes(SECRET), false);
+    assert.equal(seenAuth, `Bearer ${SECRET}`);
+    assert.match(seenBody, /"content":"ping"/);
+    assert.equal(seenBody.includes("file_path"), false);
+    assert.equal(lines.join("").includes(SECRET), false);
+    global.fetch = async () => new Response("no", { status: 401 });
+    const failed = await app.inject({
+      method: "POST",
+      url: "/api/v1/summary/keys/test",
+      ...auth(token, { provider: "deepseek", modelName: "deepseek-chat", requestUrl: "https://api.deepseek.com", apiKey: SECRET }),
+    });
+    assert.deepEqual(failed.json(), { ok: false });
+    assert.equal(JSON.stringify(failed.json()).includes(SECRET), false);
+  } finally {
+    global.fetch = original;
+    await closeAll(app, null, dataDir);
+  }
+});
+
 test("approval sheet wiring keeps the locked copy and window size", () => {
   const root = path.resolve(__dirname, "..");
   const web = fs.readFileSync(path.join(root, "web/web/_next/static/chunks/app/page-505a9135fa2f4721.js"), "utf8");
@@ -449,7 +494,12 @@ test("approval sheet wiring keeps the locked copy and window size", () => {
   assert.equal(client.includes("从 CC Switch 同步"), true);
   assert.equal(client.includes("正在同步…"), true);
   assert.equal(client.includes("已导入 "), true);
-  assert.equal(client.includes("同步失败，未找到 CC Switch 数据"), true);
+  assert.equal(client.includes("未找到可用的CC switch数据"), true);
+  assert.equal(client.includes("无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key"), true);
+  assert.equal(client.includes("测试连接"), true);
+  assert.equal(client.includes("连接成功"), true);
+  assert.equal(client.includes("连接失败"), true);
+  assert.equal(client.includes("同步失败，未找到 CC Switch 数据"), false);
   assert.equal(client.includes("if (!ctx.desktop)"), true);
   const { shouldOfferCcSwitchImport } = require("../web/web/cmf-summary.js");
   assert.equal(shouldOfferCcSwitchImport({ desktop: false }, { importCcSwitchOnce() {} }), false);

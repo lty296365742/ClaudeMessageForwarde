@@ -68,6 +68,33 @@ function normalizeChatUrl(raw) {
   return url.toString();
 }
 
+async function probeChat({ requestUrl, apiKey, modelName }) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(requestUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: modelName,
+        messages: [{ role: "user", content: "ping" }],
+        max_tokens: 1,
+      }),
+      signal: controller.signal,
+    });
+    await response.arrayBuffer().catch(() => {});
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function scrub(text, secret) {
   let value = typeof text === "string" ? text : "";
   if (secret) value = value.split(secret).join("");
@@ -530,6 +557,23 @@ function registerSummary(app, db, requireAccount, options = {}) {
        VALUES (@id, @user_id, @provider, @note, @request_url, @api_key, @model_name, @created_at, @updated_at)`
     ).run(row);
     return reply.status(201).send({ item: toPublicKey(row) });
+  });
+
+  app.post("/api/v1/summary/keys/test", { logLevel: "warn" }, async (request, reply) => {
+    const account = await requireAccount(request, reply);
+    if (!account) return;
+    const body = request.body && typeof request.body === "object" ? request.body : {};
+    const provider = body.provider;
+    const modelName = cleanText(body.modelName, 120);
+    const requestUrl = normalizeChatUrl(body.requestUrl || (PROVIDER_URLS[provider] || ""));
+    let apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+    if (!apiKey && typeof body.keyId === "string") {
+      const stored = findKey(db, account.id, body.keyId);
+      apiKey = stored ? String(stored.api_key || "") : "";
+    }
+    if (!PROVIDER_URLS[provider] || !modelName || !requestUrl || !apiKey) return { ok: false };
+    const ok = await probeChat({ requestUrl, apiKey, modelName });
+    return { ok };
   });
 
   app.post("/api/v1/summary/keys/bulk", { logLevel: "warn" }, async (request, reply) => {
