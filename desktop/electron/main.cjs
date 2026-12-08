@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const { discoverConsoles, listLiveWindows } = require("./discovery.cjs");
 const { installPermissionRequestHook } = require("./register-hook.cjs");
+const { readCcSwitchOnce } = require("./cc-switch-import.cjs");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
@@ -378,6 +379,8 @@ if (!gotLock) {
       return liveCache;
     });
     ipcMain.handle("hook:install", () => installPermissionRequestHook());
+    // Optional one-shot import. Do not read cc-switch when the window or approval sheet opens.
+    ipcMain.handle("cc-switch:import-once", () => readCcSwitchOnce());
     ipcMain.handle("window:minimize", () => win.minimize());
     ipcMain.handle("window:maximize", () => {
       if (win.isMaximized()) win.unmaximize();

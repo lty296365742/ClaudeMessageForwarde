@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("desktop", {
   discoverConsoles: () => ipcRenderer.invoke("consoles:discover"),
   getLiveWindowStatus: () => ipcRenderer.invoke("windows:live-status"),
   installPermissionHook: () => ipcRenderer.invoke("hook:install"),
+  importCcSwitchOnce: () => ipcRenderer.invoke("cc-switch:import-once"),
   minimize: () => ipcRenderer.invoke("window:minimize"),
   maximize: () => ipcRenderer.invoke("window:maximize"),
   close: () => ipcRenderer.invoke("window:close"),

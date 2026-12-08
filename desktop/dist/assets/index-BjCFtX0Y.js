@@ -14251,6 +14251,7 @@ function Xn({ className: i, ...o }) {
   });
 }
 function Iv({ serverUrl: i, token: o, sessionId: r, opened: f, sessionLabel: sheetLabel, sessionDetail: sheetDetail }) {
+  window.CmfSummary && window.CmfSummary.setContext({ serverUrl: i, token: o, desktop: true });
   const [g, T] = et.useState(null),
     z = et.useRef([]),
     [w, E] = et.useState(null),
@@ -14380,6 +14381,11 @@ function Iv({ serverUrl: i, token: o, sessionId: r, opened: f, sessionLabel: she
               children: w,
             })
           : null,
+        O.jsx("div", {
+          className: "cmf-summary-slot",
+          "data-testid": "summary-controls-host",
+          ref: window.CmfSummary && window.CmfSummary.controlsRef,
+        }),
         O.jsx("section", {
           className: "cmf-approval-sheet-body",
           "data-testid": "approval-list",
@@ -14429,6 +14435,12 @@ function Iv({ serverUrl: i, token: o, sessionId: r, opened: f, sessionLabel: she
                             "mt-1 break-all font-mono text-[12px] leading-5",
                           "data-testid": "approval-request-id",
                           children: j.requestId,
+                        }),
+                        O.jsx("div", {
+                          className: "cmf-summary-slot",
+                          "data-testid": "summary-area-host",
+                          "data-request-id": j.requestId,
+                          ref: window.CmfSummary && window.CmfSummary.areaRef(j.requestId),
                         }),
                         O.jsxs("div", {
                           className: "cmf-approval-scroll",
