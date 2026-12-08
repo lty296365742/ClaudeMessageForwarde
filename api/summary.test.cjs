@@ -7,7 +7,7 @@ const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const test = require("node:test");
 const { buildApp } = require("./server.cjs");
-const { maskSecret, normalizeChatUrl, resolveFixture, PROVIDER_URLS } = require("./summary.cjs");
+const { maskSecret, normalizeChatUrl, readModelText, resolveFixture, PROVIDER_URLS } = require("./summary.cjs");
 
 const SECRET = "sk-test-UNIQUE-9f3a-not-a-real-key";
 
@@ -105,7 +105,20 @@ test("summary helpers", () => {
   assert.equal(normalizeChatUrl("https://api.deepseek.com/v1"), "https://api.deepseek.com/v1/chat/completions");
   assert.equal(normalizeChatUrl(PROVIDER_URLS.kimi), PROVIDER_URLS.kimi);
   assert.equal(normalizeChatUrl("https://user:secret@example.com/v1?api_key=abc"), "https://example.com/v1/chat/completions");
+  assert.equal(normalizeChatUrl("https://open.bigmodel.cn/api/coding/paas/v4"), "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions");
+  assert.equal(normalizeChatUrl("https://open.bigmodel.cn/api/anthropic"), "https://open.bigmodel.cn/api/anthropic/v1/messages");
+  assert.equal(normalizeChatUrl("https://open.bigmodel.cn/api/anthropic/v1/messages"), "https://open.bigmodel.cn/api/anthropic/v1/messages");
+  assert.equal(normalizeChatUrl("https://open.bigmodel.cn/api/anthropic/chat/completions"), "https://open.bigmodel.cn/api/anthropic/v1/messages");
   assert.equal(normalizeChatUrl("file:///tmp/x"), null);
+  assert.equal(readModelText({
+    content: [
+      { type: "thinking", thinking: "先想一下" },
+      { type: "text", text: "请确认读取文件。" },
+      { type: "text", text: "然后决定。" },
+    ],
+  }), "请确认读取文件。然后决定。");
+  assert.equal(readModelText({ code: 500, msg: "404 NOT_FOUND", success: false }), "");
+  assert.equal(readModelText({ choices: [{ message: { content: "OpenAI 摘要" } }] }), "OpenAI 摘要");
 });
 
 test("AC-1 default off does not call a model and keeps the decision shape", async () => {
@@ -428,7 +441,7 @@ test("key test-connection does not log the secret or send approval text", async 
   global.fetch = async (_url, options) => {
     seenAuth = options.headers.authorization;
     seenBody = options.body;
-    return new Response("{}", { status: 200 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "pong" } }] }), { status: 200, headers: { "content-type": "application/json" } });
   };
   const { app, dataDir, lines } = await createApp({ captureLogs: true });
   try {
@@ -460,6 +473,47 @@ test("key test-connection does not log the secret or send approval text", async 
     });
     assert.deepEqual(failed.json(), { ok: false });
     assert.equal(JSON.stringify(failed.json()).includes(SECRET), false);
+    let anthropicBody = "";
+    let anthropicUrl = "";
+    global.fetch = async (url, options) => {
+      anthropicUrl = String(url);
+      anthropicBody = options.body;
+      return new Response(JSON.stringify({
+        content: [
+          { type: "thinking", thinking: "忽略" },
+          { type: "text", text: "通了" },
+        ],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const anthropic = await app.inject({
+      method: "POST",
+      url: "/api/v1/summary/keys/test",
+      ...auth(token, {
+        provider: "GLM",
+        modelName: "glm-5",
+        requestUrl: "https://open.bigmodel.cn/api/anthropic",
+        apiKey: SECRET,
+      }),
+    });
+    assert.deepEqual(anthropic.json(), { ok: true });
+    assert.equal(anthropicUrl, "https://open.bigmodel.cn/api/anthropic/v1/messages");
+    assert.match(anthropicBody, /"max_tokens":16/);
+    assert.equal(anthropicBody.includes("chat/completions"), false);
+    global.fetch = async () => new Response(JSON.stringify({ code: 500, msg: "404 NOT_FOUND", success: false }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+    const businessFail = await app.inject({
+      method: "POST",
+      url: "/api/v1/summary/keys/test",
+      ...auth(token, {
+        provider: "GLM",
+        modelName: "glm-5",
+        requestUrl: "https://open.bigmodel.cn/api/anthropic/v1/messages",
+        apiKey: SECRET,
+      }),
+    });
+    assert.deepEqual(businessFail.json(), { ok: false });
   } finally {
     global.fetch = original;
     await closeAll(app, null, dataDir);

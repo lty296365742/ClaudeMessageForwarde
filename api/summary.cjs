@@ -52,6 +52,15 @@ function resolveSlowMs(explicit) {
   return parsed;
 }
 
+function isAnthropicMessagesUrl(requestUrl) {
+  try {
+    const path = new URL(requestUrl).pathname.replace(/\/+$/, "");
+    return path.includes("/api/anthropic") || path.endsWith("/v1/messages");
+  } catch {
+    return false;
+  }
+}
+
 function normalizeChatUrl(raw) {
   let url;
   try {
@@ -63,9 +72,48 @@ function normalizeChatUrl(raw) {
   url.username = "";
   url.password = "";
   for (const name of ["key", "api_key", "apiKey", "token", "access_token"]) url.searchParams.delete(name);
-  const path = url.pathname.replace(/\/+$/, "");
+  let path = url.pathname.replace(/\/+$/, "");
+  if (path.includes("/api/anthropic") || path.endsWith("/v1/messages")) {
+    if (path.endsWith("/chat/completions")) path = path.slice(0, -"/chat/completions".length).replace(/\/+$/, "");
+    if (path.endsWith("/v1/messages")) url.pathname = path;
+    else if (path.endsWith("/v1")) url.pathname = `${path}/messages`;
+    else url.pathname = `${path}/v1/messages`;
+    return url.toString();
+  }
   if (!path.endsWith("/chat/completions")) url.pathname = `${path}/chat/completions`;
+  else url.pathname = path;
   return url.toString();
+}
+
+function providerChatBody(requestUrl, modelName, messages, options = {}) {
+  if (isAnthropicMessagesUrl(requestUrl)) {
+    const system = messages.filter((item) => item.role === "system").map((item) => item.content).filter(Boolean).join("\n");
+    const dialog = messages.filter((item) => item.role !== "system");
+    const body = {
+      model: modelName,
+      max_tokens: options.maxTokens || 1024,
+      messages: dialog.length ? dialog : [{ role: "user", content: "ping" }],
+    };
+    if (system) body.system = system;
+    return body;
+  }
+  const body = { model: modelName, messages };
+  if (options.temperature != null) body.temperature = options.temperature;
+  if (options.maxTokens != null) body.max_tokens = options.maxTokens;
+  return body;
+}
+
+function providerChatHeaders(requestUrl, apiKey) {
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json",
+    authorization: `Bearer ${apiKey}`,
+  };
+  if (isAnthropicMessagesUrl(requestUrl)) {
+    headers["x-api-key"] = apiKey;
+    headers["anthropic-version"] = "2023-06-01";
+  }
+  return headers;
 }
 
 async function probeChat({ requestUrl, apiKey, modelName }) {
@@ -74,20 +122,13 @@ async function probeChat({ requestUrl, apiKey, modelName }) {
   try {
     const response = await fetch(requestUrl, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: modelName,
-        messages: [{ role: "user", content: "ping" }],
-        max_tokens: 1,
-      }),
+      headers: providerChatHeaders(requestUrl, apiKey),
+      body: JSON.stringify(providerChatBody(requestUrl, modelName, [{ role: "user", content: "ping" }], { maxTokens: 16 })),
       signal: controller.signal,
     });
-    await response.arrayBuffer().catch(() => {});
-    return response.ok;
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload || payload.success === false) return false;
+    return Boolean(readModelText(payload).trim());
   } catch {
     return false;
   } finally {
@@ -316,14 +357,24 @@ function approvalPrompt(row) {
   return lines.join("\n");
 }
 
+function textFromParts(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => {
+    if (typeof part === "string") return part;
+    if (!part || typeof part !== "object" || part.type === "thinking") return "";
+    return typeof part.text === "string" ? part.text : "";
+  }).join("");
+}
+
 function readModelText(payload) {
-  if (!payload || typeof payload !== "object") return "";
+  if (!payload || typeof payload !== "object" || payload.success === false) return "";
   const choice = Array.isArray(payload.choices) ? payload.choices[0] : null;
   const content = choice && choice.message ? choice.message.content : null;
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content.map((part) => (typeof part === "string" ? part : part && typeof part.text === "string" ? part.text : "")).join("");
-  }
+  const fromChoice = textFromParts(content);
+  if (fromChoice.trim()) return fromChoice;
+  const fromAnthropic = textFromParts(payload.content);
+  if (fromAnthropic.trim()) return fromAnthropic;
   if (typeof payload.output_text === "string") return payload.output_text;
   return "";
 }
@@ -410,27 +461,24 @@ function registerSummary(app, db, requireAccount, options = {}) {
       recordLog(db, { userId: job.userId, requestId: job.requestId, kind: "call", reason: "provider", outcome: "started", provider: key.provider });
       const response = await fetch(endpoint, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json",
-          authorization: `Bearer ${key.api_key}`,
-        },
-        body: JSON.stringify({
-          model: key.model_name,
-          temperature: 0.2,
-          messages: [
+        headers: providerChatHeaders(endpoint, key.api_key),
+        body: JSON.stringify(providerChatBody(
+          endpoint,
+          key.model_name,
+          [
             { role: "system", content: "请用中文概括这条待审批请求。只根据给定内容，不要补充未出现的操作，不要输出密钥。两三句话即可。" },
             { role: "user", content: approvalPrompt(requestRow) },
           ],
-        }),
+          { temperature: 0.2, maxTokens: 1024 },
+        )),
         signal: AbortSignal.timeout(20000),
       });
       if (job.aborted) return;
-      if (!response.ok) {
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload || payload.success === false) {
         markResult(job.userId, job.requestId, job.fingerprint, "failed", null, "provider_error");
         return;
       }
-      const payload = await response.json();
       const text = scrub(readModelText(payload), key.api_key);
       if (!text) {
         markResult(job.userId, job.requestId, job.fingerprint, "failed", null, "empty");
@@ -725,5 +773,6 @@ module.exports = {
   PROVIDER_URLS,
   maskSecret,
   normalizeChatUrl,
+  readModelText,
   resolveFixture,
 };
