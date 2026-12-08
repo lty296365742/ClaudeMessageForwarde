@@ -82,3 +82,12 @@ section.mt-8[data-testid="window-list"]{margin-top:32px}
 .cmf-approval-sheet [data-testid="approval-allow"]{background:#141413!important;color:#FAF9F5!important;border:0!important}
 .cmf-approval-sheet [data-testid="approval-allow"]:hover{background:#1C1C1B!important}
 .cmf-approval-sheet [data-testid="approval-deny"]{background:#FFFFFF!important;color:#141413!important;border:0!important}
+
+/* 16:19: summary panel and associated-session list scroll in their own regions. 13:00 section margins stay. */
+.cmf-body{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+[data-testid="signed-in"]{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+.cmf-account{flex:0 0 auto}
+.cmf-workspace{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+.cmf-workspace>section{flex:0 0 auto}
+.cmf-workspace>section[data-testid="window-list"]{display:flex;flex-direction:column;flex:1 1 auto;min-height:120px;overflow:hidden}
+.cmf-workspace>section[data-testid="window-list"] .cmf-session-list{flex:1 1 auto;min-height:0;overflow-y:auto}

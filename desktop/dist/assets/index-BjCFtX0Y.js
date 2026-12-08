@@ -14381,11 +14381,6 @@ function Iv({ serverUrl: i, token: o, sessionId: r, opened: f, sessionLabel: she
               children: w,
             })
           : null,
-        O.jsx("div", {
-          className: "cmf-summary-slot",
-          "data-testid": "summary-controls-host",
-          ref: window.CmfSummary && window.CmfSummary.controlsRef,
-        }),
         O.jsx("section", {
           className: "cmf-approval-sheet-body",
           "data-testid": "approval-list",
@@ -14668,6 +14663,7 @@ async function am(i, o, r, f, g) {
   return w;
 }
 function ab({ serverUrl: i, token: o }) {
+  window.CmfSummary && window.CmfSummary.setContext({ serverUrl: i, token: o, desktop: true });
   const [r, f] = et.useState([]),
     [g, T] = et.useState([]),
     [z, w] = et.useState(!1),
@@ -15037,6 +15033,11 @@ function ab({ serverUrl: i, token: o }) {
     "data-testid": "workspace",
     className: "cmf-workspace",
     children: [
+      O.jsx("div", {
+        className: "cmf-summary-slot",
+        "data-testid": "summary-main-host",
+        ref: window.CmfSummary && window.CmfSummary.controlsRef,
+      }),
       O.jsxs("section", {
         "data-testid": "association-mode",
         className: "mb-5",

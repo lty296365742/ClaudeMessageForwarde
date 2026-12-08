@@ -18,10 +18,12 @@
   let widgets = null;
   let timer = null;
   let ticking = false;
-  let selectionDirty = false;
-  let keyPanelOpen = false;
   let editingId = null;
-  let importReason = "";
+  let formDirty = false;
+  let loadedId;
+  let secretIsReal = false;
+  let importState = "";
+  let importText = "";
   let importing = false;
   let formError = "";
   let listSignature = "";
@@ -46,7 +48,7 @@
       return;
     }
     ensureStyle();
-    if (!node.querySelector("[data-testid='summary-controls']")) buildControls(node);
+    if (!node.querySelector("[data-testid='summary-mode-off']")) buildControls(node);
     widgets = node.__cmf || null;
     syncControls();
     poke();
@@ -180,130 +182,163 @@
   }
 
   function buildControls(node) {
-    const root = el("div", "cmf-summary-controls");
-    root.setAttribute("data-testid", "summary-controls");
-    const toggleLabel = el("label", "cmf-summary-line");
-    const toggle = el("input");
-    toggle.type = "checkbox";
-    toggle.setAttribute("data-testid", "summary-toggle");
-    toggle.addEventListener("change", () => {
-      request("PATCH", "/api/v1/summary/settings", { enabled: toggle.checked })
-        .then((next) => {
-          cache.enabled = Boolean(next && next.enabled);
-          void tick();
-        })
-        .catch(() => {
-          formError = "没有保存成功";
-          syncControls();
-        });
-    });
-    toggleLabel.append(toggle, span("中文摘要"));
-    const provider = selectBox("summary-provider");
-    const model = selectBox("summary-model");
-    const key = selectBox("summary-key");
-    provider.addEventListener("change", () => {
-      selectionDirty = true;
-      refillModel(provider.value, "");
-      refillKeys(provider.value, model.value, "");
-      void commitSelection();
-    });
-    model.addEventListener("change", () => {
-      selectionDirty = true;
-      refillKeys(provider.value, model.value, "");
-      void commitSelection();
-    });
-    key.addEventListener("change", () => {
-      selectionDirty = true;
-      void commitSelection();
-    });
-    const manage = button("管理密钥", "summary-keys-manage");
-    manage.addEventListener("click", () => {
-      keyPanelOpen = !keyPanelOpen;
-      syncControls();
-    });
-    const row = el("div", "cmf-summary-actions");
-    row.appendChild(manage);
-    let importButton = null;
-    let importMessage = null;
-    if (shouldOfferCcSwitchImport(ctx, typeof window !== "undefined" ? window.desktop : null)) {
-      importButton = button("从 CC Switch 导入一次", "cc-switch-import");
-      importButton.addEventListener("click", () => void importOnce());
-      importMessage = el("p", "cmf-summary-hint");
-      importMessage.setAttribute("data-testid", "cc-switch-import-reason");
-      row.appendChild(importButton);
-    }
-    const panel = el("div", "cmf-summary-keys");
+    const root = el("section", "cmf-summary-main");
+    root.setAttribute("data-testid", "summary-settings");
+    const title = el("h2", "cmf-section-title");
+    title.textContent = "审批中文摘要";
+    const track = el("div", "cmf-mode-track");
+    track.setAttribute("data-testid", "summary-mode-track");
+    const off = button("停用", "summary-mode-off");
+    const on = button("启用", "summary-mode-on");
+    off.className = "cmf-mode-opt is-selected";
+    on.className = "cmf-mode-opt";
+    off.addEventListener("click", () => void setEnabled(false));
+    on.addEventListener("click", () => void setEnabled(true));
+    track.append(off, on);
+    const panel = el("div", "cmf-summary-panel");
     panel.setAttribute("data-testid", "summary-key-panel");
+    panel.hidden = true;
+    const grid = el("div", "cmf-summary-grid");
     const formProvider = selectBox("summary-key-provider");
+    const modelName = field("summary-key-model", "text");
     const note = field("summary-key-note", "text");
-    const url = field("summary-key-url", "text");
+    const secretWrap = el("label", "cmf-summary-field");
+    const secretName = span("API Key");
     const secret = field("summary-key-secret-input", "password");
     const secretToggle = button("显示", "summary-key-secret-toggle");
-    secretToggle.addEventListener("click", () => {
-      secret.type = secret.type === "password" ? "text" : "password";
-      secretToggle.textContent = secret.type === "password" ? "显示" : "隐藏";
-    });
-    const modelName = field("summary-key-model", "text");
+    secretToggle.className = "cmf-summary-eye";
+    secretWrap.append(secretName, secret, secretToggle);
+    const url = field("summary-key-url", "text");
+    const urlField = labeled("请求地址", url);
+    urlField.classList.add("is-wide");
+    grid.append(labeled("供应商", formProvider), labeled("模型名称", modelName), labeled("备注", note), secretWrap, urlField);
+    const actions = el("div", "cmf-summary-actions");
+    let importButton = null;
+    if (shouldOfferCcSwitchImport(ctx, typeof window !== "undefined" ? window.desktop : null)) {
+      importButton = button("从 CC Switch 导入", "cc-switch-import");
+      importButton.className = "cmf-summary-ghost";
+      importButton.addEventListener("click", () => void importOnce());
+      actions.appendChild(importButton);
+    }
+    const remove = button("删除", "summary-key-delete");
+    remove.className = "cmf-summary-delete";
+    const create = button("新增", "summary-key-new");
+    create.className = "cmf-summary-ghost";
+    const save = button("保存", "summary-key-save");
+    save.className = "cmf-summary-save";
+    remove.addEventListener("click", () => void removeKey());
+    create.addEventListener("click", () => beginNew());
+    save.addEventListener("click", () => void saveKey());
+    actions.append(remove, create, save);
+    const banner = el("p", "cmf-summary-banner");
+    banner.setAttribute("data-testid", "cc-switch-import-reason");
+    banner.hidden = true;
+    const error = el("p", "cmf-summary-fail");
+    error.setAttribute("data-testid", "summary-key-error");
+    const head = el("div", "cmf-summary-list-head");
+    head.append(span("已存密钥"), span("选中的一条用于生成摘要"));
+    const list = el("div", "cmf-summary-key-list");
+    list.setAttribute("data-testid", "summary-key-list");
+    panel.append(grid, actions, banner, error, head, list);
+    root.append(title, track, panel);
+    node.replaceChildren(root);
     formProvider.addEventListener("change", () => {
+      formDirty = true;
       const defaults = Object.values(cache.defaults || DEFAULT_URLS);
       if (!url.value || defaults.includes(url.value) || Object.values(DEFAULT_URLS).includes(url.value)) {
         url.value = (cache.defaults || DEFAULT_URLS)[formProvider.value] || DEFAULT_URLS[formProvider.value] || "";
       }
     });
-    const save = button("添加", "summary-key-save");
-    const cancel = button("取消", "summary-key-cancel");
-    save.addEventListener("click", () => void saveKey());
-    cancel.addEventListener("click", () => {
-      editingId = null;
-      formError = "";
-      clearDraft();
-      syncControls();
-    });
-    const error = el("p", "cmf-summary-fail");
-    error.setAttribute("data-testid", "summary-key-error");
-    const list = el("div", "cmf-summary-key-list");
-    list.setAttribute("data-testid", "summary-key-list");
-    panel.append(
-      labeled("供应商", formProvider),
-      labeled("备注", note),
-      labeled("请求地址", url),
-      labeled("API Key", secret),
-      secretToggle,
-      labeled("模型名称", modelName),
-      save,
-      cancel,
-      error,
-      list,
-    );
-    root.append(toggleLabel, labeled("供应商", provider), labeled("模型名称", model), labeled("API Key", key), row);
-    if (importMessage) root.appendChild(importMessage);
-    root.appendChild(panel);
-    node.replaceChildren(root);
-    node.__cmf = { toggle, provider, model, key, importButton, importMessage, panel, formProvider, note, url, secret, secretToggle, modelName, save, cancel, error, list };
-    fillProviderOptions(provider, true);
+    [modelName, note, url, secret].forEach((input) => input.addEventListener("input", () => {
+      formDirty = true;
+      if (input === secret) secretIsReal = true;
+    }));
+    secretToggle.addEventListener("click", () => void toggleSecret());
+    node.__cmf = { off, on, panel, formProvider, modelName, note, url, secret, secretToggle, save, remove, create, importButton, banner, error, list };
     fillProviderOptions(formProvider, true);
   }
 
-  async function commitSelection() {
-    const chosen = cache.keys.find((item) => item.id === (widgets && widgets.key.value));
-    const provider = widgets.provider.value;
-    const model = widgets.model.value;
-    const complete = Boolean(provider && model && chosen && chosen.provider === provider && chosen.modelName === model && chosen.hasApiKey);
-    const nextId = complete ? chosen.id : null;
-    if ((nextId || null) === (cache.selectedKeyId || null)) {
-      selectionDirty = false;
-      return;
-    }
+  async function setEnabled(enabled) {
     try {
-      const next = await request("PATCH", "/api/v1/summary/settings", { selectedKeyId: nextId });
-      cache.selectedKeyId = next && next.selectedKeyId ? next.selectedKeyId : null;
-      selectionDirty = false;
+      const next = await request("PATCH", "/api/v1/summary/settings", { enabled: Boolean(enabled) });
+      cache.enabled = Boolean(next && next.enabled);
       void tick();
     } catch {
       formError = "没有保存成功";
-      selectionDirty = false;
       syncControls();
     }
+  }
+
+  async function chooseKey(item) {
+    formDirty = false;
+    loadForm(item);
+    if (!item || item.id === cache.selectedKeyId) return;
+    try {
+      const next = await request("PATCH", "/api/v1/summary/settings", { selectedKeyId: item.id });
+      cache.selectedKeyId = next && next.selectedKeyId ? next.selectedKeyId : item.id;
+      listSignature = "";
+      syncControls();
+      void tick();
+    } catch {
+      formError = "没有保存成功";
+      syncControls();
+    }
+  }
+
+  function beginNew() {
+    formDirty = true;
+    editingId = null;
+    loadedId = null;
+    secretIsReal = false;
+    if (!widgets) return;
+    widgets.formProvider.value = "";
+    widgets.modelName.value = "";
+    widgets.note.value = "";
+    widgets.url.value = "";
+    widgets.secret.value = "";
+    widgets.secret.placeholder = "";
+    widgets.secret.type = "password";
+    widgets.secretToggle.textContent = "显示";
+    formError = "";
+  }
+
+  function loadForm(item) {
+    if (!widgets) return;
+    editingId = item ? item.id : null;
+    loadedId = item ? item.id : null;
+    secretIsReal = false;
+    widgets.formProvider.value = item && PROVIDERS.includes(item.provider) ? item.provider : "";
+    widgets.modelName.value = item ? item.modelName || "" : "";
+    widgets.note.value = item ? item.note || "" : "";
+    widgets.url.value = item ? item.requestUrl || "" : "";
+    widgets.secret.value = "";
+    widgets.secret.placeholder = item && item.apiKeyMasked ? item.apiKeyMasked : "";
+    widgets.secret.type = "password";
+    widgets.secretToggle.textContent = "显示";
+  }
+
+  async function toggleSecret() {
+    if (!widgets) return;
+    if (widgets.secret.type === "text") {
+      widgets.secret.type = "password";
+      widgets.secretToggle.textContent = "显示";
+      return;
+    }
+    if (!secretIsReal && editingId && !widgets.secret.value) {
+      try {
+        const data = await request("POST", `/api/v1/summary/keys/${encodeURIComponent(editingId)}/reveal`, {});
+        if (data && typeof data.apiKey === "string") {
+          widgets.secret.value = data.apiKey;
+          secretIsReal = true;
+        }
+      } catch (error) {
+        formError = error && error.message ? error.message : "没有保存成功";
+        syncControls();
+        return;
+      }
+    }
+    widgets.secret.type = "text";
+    widgets.secretToggle.textContent = "隐藏";
   }
 
   async function saveKey() {
@@ -320,12 +355,40 @@
       syncControls();
       return;
     }
-    if (!editingId || widgets.secret.value) body.apiKey = widgets.secret.value;
+    const typedSecret = widgets.secret.value;
+    if (!editingId || secretIsReal || (typedSecret && typedSecret !== widgets.secret.placeholder)) body.apiKey = typedSecret;
     try {
-      if (editingId) await request("PATCH", `/api/v1/summary/keys/${encodeURIComponent(editingId)}`, body);
-      else await request("POST", "/api/v1/summary/keys", body);
-      editingId = null;
-      clearDraft();
+      const saved = editingId
+        ? await request("PATCH", `/api/v1/summary/keys/${encodeURIComponent(editingId)}`, body)
+        : await request("POST", "/api/v1/summary/keys", body);
+      const id = saved && saved.item ? saved.item.id : editingId;
+      formDirty = false;
+      loadedId = undefined;
+      if (id) {
+        const next = await request("PATCH", "/api/v1/summary/settings", { selectedKeyId: id });
+        cache.selectedKeyId = next && next.selectedKeyId ? next.selectedKeyId : id;
+      }
+      listSignature = "";
+      await tick();
+    } catch (error) {
+      formError = error && error.message ? error.message : "没有保存成功";
+      syncControls();
+    }
+  }
+
+  async function removeKey() {
+    if (!editingId) {
+      beginNew();
+      formDirty = false;
+      return;
+    }
+    const id = editingId;
+    try {
+      await request("DELETE", `/api/v1/summary/keys/${encodeURIComponent(id)}`);
+      if (cache.selectedKeyId === id) cache.selectedKeyId = null;
+      formDirty = false;
+      loadedId = undefined;
+      listSignature = "";
       await tick();
     } catch (error) {
       formError = error && error.message ? error.message : "没有保存成功";
@@ -336,29 +399,40 @@
   async function importOnce() {
     if (importing) return;
     importing = true;
-    importReason = "";
+    importState = "";
+    importText = "";
     try {
       const bridge = typeof window !== "undefined" ? window.desktop : null;
       if (!shouldOfferCcSwitchImport(ctx, bridge)) {
-        importReason = "CC Switch 库无法读取";
+        importState = "fail";
+        importText = "无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key";
         return;
       }
       const result = await bridge.importCcSwitchOnce();
       if (!result || result.ok === false) {
-        importReason = (result && result.reason) || "CC Switch 库无法读取";
+        importState = "fail";
+        importText = "无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key";
         return;
       }
       if (!result.entries || !result.entries.length) {
-        importReason = result.reason || "没有可导入的 kimi、qwen、deepseek 或 GLM 条目";
+        importState = "empty";
+        importText = "未找到可导入的密钥，请手动填写";
         return;
       }
       const saved = await request("POST", "/api/v1/summary/keys/bulk", { items: result.entries });
       const created = saved && saved.created ? saved.created : 0;
-      const skipped = saved && saved.skipped ? saved.skipped : 0;
-      importReason = created ? (skipped ? `已写入 ${created} 条，跳过 ${skipped} 条。` : `已写入 ${created} 条。`) : "没有写入新的密钥。";
+      if (!created) {
+        importState = "empty";
+        importText = "未找到可导入的密钥，请手动填写";
+      } else {
+        importState = "ok";
+        importText = `已从 CC Switch 导入 ${created} 条密钥`;
+      }
+      listSignature = "";
       await tick();
     } catch {
-      importReason = "CC Switch 库无法读取";
+      importState = "fail";
+      importText = "无法读取 CC Switch 库（文件不存在或格式不支持），请手动管理 API Key";
     } finally {
       importing = false;
       syncControls();
@@ -367,51 +441,24 @@
 
   function syncControls() {
     if (!widgets || !controlsNode) return;
-    if (document.activeElement !== widgets.toggle) widgets.toggle.checked = cache.enabled;
-    if (!selectionDirty) hydrateSelection();
-    widgets.panel.hidden = !keyPanelOpen;
-    if (widgets.importMessage) {
-      widgets.importMessage.textContent = importReason;
-      widgets.importMessage.hidden = !importReason;
-    }
-    widgets.save.textContent = editingId ? "保存" : "添加";
+    widgets.off.className = cache.enabled ? "cmf-mode-opt" : "cmf-mode-opt is-selected";
+    widgets.on.className = cache.enabled ? "cmf-mode-opt is-selected" : "cmf-mode-opt";
+    widgets.off.setAttribute("aria-pressed", cache.enabled ? "false" : "true");
+    widgets.on.setAttribute("aria-pressed", cache.enabled ? "true" : "false");
+    widgets.panel.hidden = !cache.enabled;
+    widgets.banner.hidden = !importState;
+    widgets.banner.textContent = importText;
+    widgets.banner.className = `cmf-summary-banner${importState ? ` is-${importState}` : ""}`;
+    widgets.banner.setAttribute("data-state", importState || "");
     widgets.error.textContent = formError;
-    const signature = `${cache.keys.map((item) => [item.id, item.provider, item.note, item.modelName, item.apiKeyMasked, item.requestUrl, item.updatedAt].join("|")).join(";")}|${[...revealed.keys()].join(",")}|${editingId || ""}`;
+    const signature = `${cache.selectedKeyId || ""}|${cache.keys.map((item) => [item.id, item.provider, item.note, item.modelName, item.apiKeyMasked, item.requestUrl, item.updatedAt].join("|")).join(";")}`;
     if (signature !== listSignature) {
       listSignature = signature;
       renderKeyList();
     }
-    if (!editingFocused()) fillDraftFromState();
-  }
-
-  function hydrateSelection() {
-    const chosen = cache.keys.find((item) => item.id === cache.selectedKeyId);
-    const focused = [widgets.provider, widgets.model, widgets.key].includes(document.activeElement);
-    if (focused) return;
-    const provider = chosen && PROVIDERS.includes(chosen.provider) ? chosen.provider : widgets.provider.value;
-    widgets.provider.value = PROVIDERS.includes(provider) ? provider : "";
-    refillModel(widgets.provider.value, chosen ? chosen.modelName : widgets.model.value);
-    refillKeys(widgets.provider.value, widgets.model.value, chosen ? chosen.id : widgets.key.value);
-  }
-
-  function refillModel(provider, preferred) {
-    const names = [];
-    cache.keys.forEach((item) => {
-      if (item.provider === provider && item.modelName && !names.includes(item.modelName)) names.push(item.modelName);
-    });
-    fillOptions(widgets.model, ["", ...names], (value) => (value ? value : "请选择"));
-    widgets.model.value = names.includes(preferred) ? preferred : "";
-  }
-
-  function refillKeys(provider, model, preferred) {
-    const matches = cache.keys.filter((item) => item.provider === provider && item.modelName === model && model);
-    fillOptions(widgets.key, ["", ...matches.map((item) => item.id)], (value) => {
-      if (!value) return "请选择";
-      const item = matches.find((row) => row.id === value);
-      if (!item) return "请选择";
-      return `${item.note || "未命名"} ${item.apiKeyMasked || ""}`.trim();
-    });
-    widgets.key.value = matches.some((item) => item.id === preferred) ? preferred : "";
+    if (!formDirty && !editingFocused() && cache.selectedKeyId !== loadedId) {
+      loadForm(cache.keys.find((item) => item.id === cache.selectedKeyId) || null);
+    }
   }
 
   function renderKeyList() {
@@ -423,93 +470,35 @@
       return;
     }
     cache.keys.forEach((item) => {
-      const row = el("div", "cmf-summary-key-row");
+      const row = el("label", "cmf-summary-key-row");
       row.setAttribute("data-testid", "summary-key-row");
-      const title = el("p", "cmf-summary-key-title");
-      title.textContent = `${item.provider} ${item.note || ""} ${item.modelName || ""}`.trim();
-      const secret = el("p", "cmf-summary-key-secret");
-      secret.setAttribute("data-testid", "summary-key-mask");
-      const shown = revealed.get(item.id);
-      secret.textContent = shown || item.apiKeyMasked || "••••";
-      const reveal = button(shown ? "隐藏" : "显示", "summary-key-reveal");
-      reveal.addEventListener("click", () => void toggleReveal(item.id));
-      const edit = button("编辑", "summary-key-edit");
-      edit.addEventListener("click", () => beginEdit(item));
-      const remove = button("删除", "summary-key-delete");
-      remove.addEventListener("click", () => void removeKey(item.id));
-      row.append(title, secret, reveal, edit, remove);
+      if (item.id === cache.selectedKeyId) row.classList.add("is-current");
+      const pick = document.createElement("input");
+      pick.type = "radio";
+      pick.name = "summary-active-key";
+      pick.setAttribute("data-testid", "summary-key-pick");
+      pick.checked = item.id === cache.selectedKeyId;
+      pick.addEventListener("change", () => void chooseKey(item));
+      const title = span(`${item.note || "未命名"} · ${item.provider} · ${item.apiKeyMasked || "••••"}`);
+      title.className = "cmf-summary-key-title";
+      row.append(pick, title);
+      if (item.id === cache.selectedKeyId) {
+        const badge = span("使用中");
+        badge.className = "cmf-summary-using";
+        badge.setAttribute("data-testid", "summary-key-active");
+        row.appendChild(badge);
+      }
       widgets.list.appendChild(row);
     });
   }
 
-  async function toggleReveal(id) {
-    if (revealed.has(id)) {
-      revealed.delete(id);
-      listSignature = "";
-      syncControls();
-      return;
-    }
-    try {
-      const data = await request("POST", `/api/v1/summary/keys/${encodeURIComponent(id)}/reveal`, {});
-      if (data && typeof data.apiKey === "string") revealed.set(id, data.apiKey);
-      listSignature = "";
-      syncControls();
-    } catch (error) {
-      formError = error && error.message ? error.message : "没有保存成功";
-      syncControls();
-    }
-  }
-
-  function beginEdit(item) {
-    editingId = item.id;
-    keyPanelOpen = true;
-    formError = "";
-    widgets.formProvider.value = item.provider;
-    widgets.note.value = item.note || "";
-    widgets.url.value = item.requestUrl || "";
-    widgets.modelName.value = item.modelName || "";
-    widgets.secret.value = "";
-    syncControls();
-  }
-
-  async function removeKey(id) {
-    try {
-      await request("DELETE", `/api/v1/summary/keys/${encodeURIComponent(id)}`);
-      revealed.delete(id);
-      if (editingId === id) {
-        editingId = null;
-        clearDraft();
-      }
-      listSignature = "";
-      await tick();
-    } catch (error) {
-      formError = error && error.message ? error.message : "没有保存成功";
-      syncControls();
-    }
-  }
-
-  function fillDraftFromState() {
-    if (editingId) return;
-    if (!widgets.formProvider.value) widgets.formProvider.value = "";
-  }
-
   function editingFocused() {
-    return [widgets.formProvider, widgets.note, widgets.url, widgets.secret, widgets.modelName].includes(document.activeElement);
+    if (!widgets) return false;
+    return [widgets.formProvider, widgets.modelName, widgets.note, widgets.url, widgets.secret].includes(document.activeElement);
   }
 
-  function clearDraft() {
-    if (!widgets) return;
-    widgets.note.value = "";
-    widgets.url.value = "";
-    widgets.secret.value = "";
-    widgets.modelName.value = "";
-    widgets.secret.type = "password";
-    widgets.secretToggle.textContent = "显示";
-  }
-
-  function fillProviderOptions(select, includeBlank) {
-    const values = includeBlank ? ["", ...PROVIDERS] : PROVIDERS.slice();
-    fillOptions(select, values, (value) => value || "请选择");
+  function fillProviderOptions(select) {
+    fillOptions(select, ["", ...PROVIDERS], (value) => value || "请选择");
   }
 
   function fillOptions(select, values, labelFor) {
@@ -526,8 +515,7 @@
 
   function labeled(text, control) {
     const label = el("label", "cmf-summary-field");
-    const name = span(text);
-    label.append(name, control);
+    label.append(span(text), control);
     return label;
   }
 
@@ -543,7 +531,6 @@
     input.setAttribute("data-testid", testId);
     input.autocomplete = "off";
     input.spellcheck = false;
-    if (testId === "summary-key-secret-input") input.placeholder = "留空则不修改密钥";
     return input;
   }
 
@@ -551,7 +538,7 @@
     const node = document.createElement("button");
     node.type = "button";
     node.textContent = text;
-    node.setAttribute("data-testid", testId);
+    if (testId) node.setAttribute("data-testid", testId);
     return node;
   }
 
@@ -573,22 +560,40 @@
     style.id = "cmf-summary-style";
     style.textContent = [
       ".cmf-summary-slot{flex:0 0 auto;min-width:0}",
-      ".cmf-summary-slot:empty{display:none}",
-      ".cmf-summary-controls{max-height:12rem;overflow:auto;margin:8px 0 0;padding:8px;border-radius:12px;background:#F0EEE6;color:#141413;font-size:12px;line-height:1.4}",
-      ".cmf-summary-line,.cmf-summary-field{display:flex;align-items:center;gap:6px;margin:4px 0}",
-      ".cmf-summary-field{align-items:flex-start;flex-direction:column}",
-      ".cmf-summary-controls select,.cmf-summary-controls input{width:100%;box-sizing:border-box;border:0;border-radius:8px;padding:4px 6px;background:#fff;color:#141413;font-size:12px}",
-      ".cmf-summary-controls button{border:0;border-radius:999px;background:#fff;color:#141413;padding:4px 10px;font-size:12px;cursor:pointer}",
-      ".cmf-summary-actions{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}",
-      ".cmf-summary-keys{margin-top:6px}",
-      ".cmf-summary-key-row{padding:6px 0;border-top:1px solid rgba(20,20,19,.08)}",
-      ".cmf-summary-key-title,.cmf-summary-key-secret,.cmf-summary-hint,.cmf-summary-fail{margin:2px 0;word-break:break-word}",
-      ".cmf-summary-fail{color:#8d342c}",
+      ".cmf-summary-main{margin:0 0 24px}",
+      ".cmf-section-title{font-size:15px;font-weight:600;line-height:1.4;color:#141413}",
+      ".cmf-mode-track{display:flex;align-items:stretch;margin-top:12px;height:40px;padding:3px;border-radius:9999px;background:#F0EEE6;box-shadow:inset 0 1px 2px rgba(20,20,19,.08),inset 0 2px 6px rgba(20,20,19,.05)}",
+      ".cmf-mode-opt{flex:1;min-width:0;border:0;border-radius:9999px;background:transparent;color:#5E5D59;font-size:14px;font-weight:500;cursor:pointer}",
+      ".cmf-mode-opt.is-selected{background:#141413;color:#FAF9F5;box-shadow:0 1px 2px rgba(20,20,19,.12),0 4px 10px rgba(20,20,19,.16)}",
+      ".cmf-summary-panel{max-height:240px;margin-top:12px;overflow:auto;padding:12px;border-radius:16px;background:#fff;box-shadow:0 1px 2px rgba(20,20,19,.04),0 6px 16px rgba(20,20,19,.08)}",
+      ".cmf-summary-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}",
+      ".cmf-summary-field{display:flex;align-items:center;gap:6px;min-width:0;padding:6px 8px;border-radius:12px;background:#F0EEE6;color:#141413;font-size:13px}",
+      ".cmf-summary-field.is-wide{grid-column:1 / -1}",
+      ".cmf-summary-field>span{flex:0 0 auto;color:#5E5D59;font-size:12px}",
+      ".cmf-summary-field input,.cmf-summary-field select{flex:1;min-width:0;border:0;background:transparent;color:#141413;font-size:13px;outline:none}",
+      ".cmf-summary-eye{flex:0 0 auto;border:0;background:transparent;color:#5E5D59;font-size:12px;cursor:pointer}",
+      ".cmf-summary-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}",
+      ".cmf-summary-ghost,.cmf-summary-save,.cmf-summary-delete{border:0;cursor:pointer;font-size:13px}",
+      ".cmf-summary-ghost,.cmf-summary-save{height:32px;padding:0 12px;border-radius:999px}",
+      ".cmf-summary-ghost{background:#fff;color:#141413;box-shadow:0 1px 2px rgba(20,20,19,.06),0 4px 10px rgba(20,20,19,.08)}",
+      ".cmf-summary-save{margin-left:auto;background:#141413;color:#FAF9F5}",
+      ".cmf-summary-delete{background:transparent;color:#c44536;padding:0 4px}",
+      ".cmf-summary-banner{margin:8px 0 0;padding:8px 10px;border-radius:10px;font-size:12px;line-height:1.45}",
+      ".cmf-summary-banner.is-ok{background:#e7f6ec;color:#1f7a3a}",
+      ".cmf-summary-banner.is-empty{background:#F0EEE6;color:#5E5D59}",
+      ".cmf-summary-banner.is-fail{background:#f8ebe7;color:#8d342c}",
+      ".cmf-summary-fail{margin:6px 0 0;color:#8d342c;font-size:12px}",
+      ".cmf-summary-list-head{display:flex;justify-content:space-between;gap:8px;margin-top:12px;color:#5E5D59;font-size:12px}",
+      ".cmf-summary-key-list{display:grid;gap:8px;margin-top:8px}",
+      ".cmf-summary-key-row{display:flex;align-items:center;gap:8px;min-height:40px;padding:6px 10px;border:1px solid transparent;border-radius:999px;background:#F7F6F2}",
+      ".cmf-summary-key-row.is-current{border-color:#141413;background:#fff}",
+      ".cmf-summary-key-title{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;color:#141413}",
+      ".cmf-summary-using{flex:0 0 auto;padding:2px 8px;border-radius:999px;background:#141413;color:#FAF9F5;font-size:12px}",
       ".cmf-summary-hint,.cmf-summary-label{color:#5E5D59}",
-      ".cmf-summary-area{margin:8px 0 0}",
+      ".cmf-summary-area{margin:8px 0 0;padding:8px 10px;border-radius:12px;background:#fff}",
       ".cmf-summary-label{margin:0 0 4px;font-size:12px;font-weight:600}",
       ".cmf-summary-text{margin:0;max-height:4.5rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.5;color:#141413}",
-      ".cmf-summary-controls [hidden]{display:none}",
+      ".cmf-summary-main [hidden]{display:none}",
     ].join("");
     document.head.appendChild(style);
   }
