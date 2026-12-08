@@ -141,8 +141,40 @@
     return data;
   }
 
+  function summaryLayout(text) {
+    const count = String(text || "").replace(/\s/g, "").length;
+    return { count, long: count >= 300 };
+  }
+
+  function summaryStamp(summary) {
+    if (!summary || !summary.enabled || summary.status === "off") return "off";
+    return [summary.status || "", summary.text || "", summary.failure || "", summary.hint || ""].join("\u0001");
+  }
+
+  function summaryScrollPlan(previous, summary) {
+    const stamp = summaryStamp(summary);
+    const text = summary && summary.enabled && summary.status === "ready" && typeof summary.text === "string" ? summary.text : "";
+    const prior = previous || {};
+    if (prior.stamp === stamp) return { keep: true, scrollTop: prior.scrollTop || 0, stamp, text, long: summaryLayout(text).long };
+    return {
+      keep: false,
+      stamp,
+      text,
+      long: summaryLayout(text).long,
+      scrollTop: prior.text === text && text ? prior.scrollTop || 0 : 0,
+    };
+  }
+
   function renderArea(element, summary, requestId) {
     if (!element) return;
+    const current = element.querySelector ? element.querySelector(".cmf-summary-text") : null;
+    const plan = summaryScrollPlan({
+      stamp: element.dataset ? element.dataset.summaryStamp || "" : "",
+      text: current ? current.textContent || "" : "",
+      scrollTop: current ? current.scrollTop || 0 : 0,
+    }, summary);
+    if (plan.keep) return;
+    if (element.dataset) element.dataset.summaryStamp = plan.stamp;
     if (!summary || !summary.enabled || summary.status === "off") {
       element.replaceChildren();
       return;
@@ -155,11 +187,11 @@
     label.setAttribute("data-testid", "summary-label");
     label.textContent = "中文摘要";
     box.appendChild(label);
-    if (summary.status === "ready" && summary.text) {
+    if (plan.text) {
       const text = document.createElement("p");
-      text.className = "cmf-summary-text";
+      text.className = plan.long ? "cmf-summary-text is-long" : "cmf-summary-text";
       text.setAttribute("data-testid", "summary-text");
-      text.textContent = summary.text;
+      text.textContent = plan.text;
       box.appendChild(text);
     } else if (summary.status === "failed" || summary.failure) {
       const failure = document.createElement("p");
@@ -184,6 +216,8 @@
       box.appendChild(hint);
     }
     element.replaceChildren(box);
+    const next = box.querySelector(".cmf-summary-text");
+    if (next && plan.scrollTop) next.scrollTop = plan.scrollTop;
   }
 
   function buildControls(node) {
@@ -748,7 +782,8 @@
     const style = document.createElement("style");
     style.id = "cmf-summary-style";
     style.textContent = [
-      ".cmf-summary-slot{flex:0 0 auto;min-width:0}",
+      ".cmf-summary-slot{display:flex;flex-direction:column;flex:0 1 auto;min-width:0;min-height:0}",
+      ".cmf-summary-slot:has(.cmf-summary-text.is-long){flex:1 1 auto;overflow:hidden}",
       ".cmf-summary-main{margin:0 0 12px}",
       ".cmf-section-title{font-size:15px;font-weight:600;line-height:1.4;color:#141413}",
       ".cmf-mode-track{display:flex;align-items:stretch;margin-top:12px;height:40px;padding:3px;border-radius:9999px;background:#F0EEE6;box-shadow:inset 0 1px 2px rgba(20,20,19,.08),inset 0 2px 6px rgba(20,20,19,.05)}",
@@ -805,9 +840,12 @@
       ".cmf-toast-mark.is-ok{background:#1f7a3a}",
       ".cmf-toast-mark.is-fail{background:#c44536}",
       ".cmf-summary-hint,.cmf-summary-label{color:#5E5D59}",
-      ".cmf-summary-area{margin:8px 0 0;padding:8px 10px;border-radius:12px;background:#fff}",
-      ".cmf-summary-label{margin:0 0 4px;font-size:12px;font-weight:600}",
-      ".cmf-summary-text{margin:0;max-height:4.5rem;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.5;color:#141413}",
+      ".cmf-summary-area{display:flex;flex-direction:column;min-height:0;margin:8px 0 0;padding:8px 10px;border-radius:12px;background:#fff}",
+      ".cmf-summary-area:has(.cmf-summary-text.is-long){flex:1 1 auto;min-height:0;overflow:hidden}",
+      ".cmf-summary-label{margin:0 0 4px;font-size:12px;font-weight:600;flex:0 0 auto}",
+      ".cmf-summary-text{margin:0;height:auto;max-height:none;overflow:visible;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.5;color:#141413}",
+      ".cmf-summary-text.is-long{flex:1 1 300px;height:auto;min-height:0;max-height:300px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}",
+      ".cmf-approval-scroll,[data-approval-scroll]{flex:1 1 120px;min-height:120px}",
       ".cmf-summary-main [hidden]{display:none}",
     ].join("");
     document.head.appendChild(style);
@@ -818,6 +856,8 @@
     controlsRef,
     areaRef,
     shouldOfferCcSwitchImport,
+    summaryLayout,
+    summaryScrollPlan,
     PROVIDERS,
     DEFAULT_URLS,
   };

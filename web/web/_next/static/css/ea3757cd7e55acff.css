@@ -154,14 +154,14 @@ main:has([data-testid="approval-modal"]) .fixed.inset-0.z-50{
   background:rgba(0,0,0,.18)!important;
   align-items:flex-end!important;
   justify-content:center;
-  padding:0 1rem 1.15rem;
+  padding:0 16px 16px;
   touch-action:none;
 }
 [data-testid="approval-modal"]{
   display:flex;
   flex-direction:column;
   height:auto!important;
-  max-height:min(75dvh,calc(100dvh - 5.5rem))!important;
+  max-height:calc(100dvh - 166px)!important;
   min-height:0;
   overflow:hidden;
   width:100%!important;
@@ -252,8 +252,8 @@ main:has([data-testid="approval-modal"]):after{display:none}
   flex-direction:column;
 }
 [data-testid="approval-modal"] [data-testid="approval-item"] [data-approval-scroll]{
-  flex:1 1 auto;
-  min-height:0;
+  flex:1 1 120px;
+  min-height:120px;
   overflow-x:hidden;
   overflow-y:auto;
   -webkit-overflow-scrolling:touch;
