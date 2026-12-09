@@ -14251,6 +14251,7 @@ function Xn({ className: i, ...o }) {
   });
 }
 function Iv({ serverUrl: i, token: o, sessionId: r, opened: f, sessionLabel: sheetLabel, sessionDetail: sheetDetail }) {
+  window.CmfSummary && window.CmfSummary.setContext({ serverUrl: i, token: o, desktop: true });
   const [g, T] = et.useState(null),
     z = et.useRef([]),
     [w, E] = et.useState(null),
@@ -14429,6 +14430,12 @@ function Iv({ serverUrl: i, token: o, sessionId: r, opened: f, sessionLabel: she
                             "mt-1 break-all font-mono text-[12px] leading-5",
                           "data-testid": "approval-request-id",
                           children: j.requestId,
+                        }),
+                        O.jsx("div", {
+                          className: "cmf-summary-slot",
+                          "data-testid": "summary-area-host",
+                          "data-request-id": j.requestId,
+                          ref: window.CmfSummary && window.CmfSummary.areaRef(j.requestId),
                         }),
                         O.jsxs("div", {
                           className: "cmf-approval-scroll",
@@ -14656,6 +14663,7 @@ async function am(i, o, r, f, g) {
   return w;
 }
 function ab({ serverUrl: i, token: o }) {
+  window.CmfSummary && window.CmfSummary.setContext({ serverUrl: i, token: o, desktop: true });
   const [r, f] = et.useState([]),
     [g, T] = et.useState([]),
     [z, w] = et.useState(!1),
@@ -15025,6 +15033,11 @@ function ab({ serverUrl: i, token: o }) {
     "data-testid": "workspace",
     className: "cmf-workspace",
     children: [
+      O.jsx("div", {
+        className: "cmf-summary-slot",
+        "data-testid": "summary-main-host",
+        ref: window.CmfSummary && window.CmfSummary.controlsRef,
+      }),
       O.jsxs("section", {
         "data-testid": "association-mode",
         className: "mb-5",

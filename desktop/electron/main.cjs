@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const { discoverConsoles, listLiveWindows } = require("./discovery.cjs");
 const { installPermissionRequestHook } = require("./register-hook.cjs");
+const { readCcSwitchOnce } = require("./cc-switch-import.cjs");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
@@ -37,12 +38,36 @@ function readSession() {
   }
 }
 
-function writeSession(data) {
-  const file = sessionPath();
+function writeSessionFile(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp`;
   fs.writeFileSync(temporary, JSON.stringify(data));
   fs.renameSync(temporary, file);
+}
+
+function sessionMirrorPaths() {
+  const appData = process.env.APPDATA;
+  if (!appData) return [];
+  return [
+    path.join(appData, "ClaudeMessageForwarde", "session.json"),
+    path.join(appData, "@cmf", "desktop", "session.json"),
+  ];
+}
+
+function writeSession(data) {
+  const primary = sessionPath();
+  writeSessionFile(primary, data);
+  const seen = new Set([path.normalize(primary).toLowerCase()]);
+  for (const extra of sessionMirrorPaths()) {
+    const key = path.normalize(extra).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      writeSessionFile(extra, data);
+    } catch {
+      // An old session location must not block login or logout.
+    }
+  }
 }
 
 function publicSession(data) {
@@ -378,6 +403,8 @@ if (!gotLock) {
       return liveCache;
     });
     ipcMain.handle("hook:install", () => installPermissionRequestHook());
+    // Optional one-shot import. Do not read cc-switch when the window or approval sheet opens.
+    ipcMain.handle("cc-switch:import-once", () => readCcSwitchOnce());
     ipcMain.handle("window:minimize", () => win.minimize());
     ipcMain.handle("window:maximize", () => {
       if (win.isMaximized()) win.unmaximize();
@@ -385,7 +412,14 @@ if (!gotLock) {
     });
     ipcMain.handle("window:close", () => win.close());
 
-    if (publicSession(readSession()).token) startHeartbeat();
+    if (publicSession(readSession()).token) {
+      try {
+        writeSession(publicSession(readSession()));
+      } catch {
+        // Keep the live userData session even if the legacy path cannot be updated.
+      }
+      startHeartbeat();
+    }
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

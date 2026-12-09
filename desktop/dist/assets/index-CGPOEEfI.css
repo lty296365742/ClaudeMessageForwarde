@@ -31,10 +31,10 @@
 .cmf-caption-icon-close::before{transform:rotate(45deg)}
 .cmf-caption-icon-close::after{transform:rotate(-45deg)}
 
-.cmf-body{padding:20px 22px 12px}
-[data-testid="association-mode"]{margin-bottom:24px}
-section.mt-8[data-testid="window-list"]{margin-top:32px}
-.cmf-account{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:32px}
+.cmf-body{padding:12px 22px 8px}
+[data-testid="association-mode"]{margin-bottom:16px}
+section.mt-8[data-testid="window-list"]{margin-top:12px}
+.cmf-account{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
 .cmf-account-name{min-width:0;font-size:16px;font-weight:600;line-height:1.3;color:#141413;word-break:break-word}
 .cmf-section-title{font-size:15px;font-weight:600;line-height:1.4;color:#141413}
 
@@ -45,16 +45,16 @@ section.mt-8[data-testid="window-list"]{margin-top:32px}
 .cmf-btn-raised{box-shadow:0 1px 2px rgba(20,20,19,.06),0 4px 10px rgba(20,20,19,.08)}
 .cmf-btn-recessed,button:disabled.cmf-btn-raised,button.cmf-btn-raised:disabled{box-shadow:inset 0 1px 2px rgba(20,20,19,.08),inset 0 2px 5px rgba(20,20,19,.06);background:#F0EEE6;color:#B0AEA5;opacity:1}
 
-.cmf-session-list{display:grid;gap:12px;margin-top:12px}
-.cmf-session-row{display:flex;align-items:center;gap:4px;min-height:62px;padding:0 16px 0 18px;border-radius:9999px;background:#FFFFFF;box-shadow:0 1px 2px rgba(20,20,19,.04),0 6px 16px rgba(20,20,19,.08)}
-.cmf-session-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1;padding:11px 0;text-align:left;background:transparent;border:0;color:inherit;cursor:pointer}
+.cmf-session-list{display:grid;align-content:start;grid-auto-rows:56px;gap:6px;margin-top:8px}
+.cmf-session-row{display:flex;align-items:center;align-self:start;gap:4px;height:56px;min-height:56px;max-height:56px;padding:0 16px 0 18px;border-radius:9999px;background:#FFFFFF;box-shadow:0 1px 2px rgba(20,20,19,.04),0 6px 16px rgba(20,20,19,.08)}
+.cmf-session-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1;padding:6px 0;text-align:left;background:transparent;border:0;color:inherit;cursor:pointer}
 .cmf-session-main .cmf-window-status{margin-top:0;align-self:center}
 .cmf-session-label{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:15px;color:#141413}
 .cmf-session-detail{display:block;min-width:0;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;line-height:1.3;color:#87867F}
 .cmf-session-delete{flex-shrink:0;margin-left:4px;padding:8px 4px 8px 8px;border:0;background:transparent;color:#BF4D43;font-size:14px;line-height:1.2;white-space:nowrap;cursor:pointer}
 .cmf-session-delete:hover{color:#9F3C35}
 
-.cmf-app-footer{flex-shrink:0;padding:14px 22px 18px;font-size:13px;line-height:1.4;color:#87867F;box-shadow:0 -1px 0 rgba(20,20,19,.04)}
+.cmf-app-footer{flex-shrink:0;padding:8px 22px 10px;font-size:13px;line-height:1.4;color:#87867F;box-shadow:0 -1px 0 rgba(20,20,19,.04)}
 
 .cmf-discover-row{display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap}
 
@@ -75,10 +75,19 @@ section.mt-8[data-testid="window-list"]{margin-top:32px}
 .cmf-approval-prompt-meta{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-shrink:0}
 .cmf-approval-prompt [data-testid="approval-tool"]{font-weight:600;color:#141413}
 .cmf-approval-prompt [data-testid="approval-request-id"]{color:#5E5D59}
-.cmf-approval-scroll{flex:1 1 auto;min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;margin-top:8px}
+.cmf-approval-scroll{flex:1 1 120px;min-height:120px;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain;margin-top:8px}
 .cmf-approval-sheet [data-testid="approval-input"]{height:auto!important;max-height:none!important;min-height:0;margin-top:0;border-radius:0!important;background:transparent!important;padding:4px 0 0;overflow:visible!important;font-size:13px;line-height:1.5;color:#141413;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
 .cmf-approval-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;flex-shrink:0;margin-top:14px;background:#FFFFFF}
 .cmf-approval-sheet [data-testid="approval-allow"],.cmf-approval-sheet [data-testid="approval-deny"]{height:2.75rem;border-radius:9999px!important;font-size:.9375rem;box-shadow:0 1px 2px rgba(20,20,19,.06),0 4px 10px rgba(20,20,19,.08)}
 .cmf-approval-sheet [data-testid="approval-allow"]{background:#141413!important;color:#FAF9F5!important;border:0!important}
 .cmf-approval-sheet [data-testid="approval-allow"]:hover{background:#1C1C1B!important}
 .cmf-approval-sheet [data-testid="approval-deny"]{background:#FFFFFF!important;color:#141413!important;border:0!important}
+
+/* 16:19: summary panel and associated-session list scroll in their own regions. 13:00 section margins stay. */
+.cmf-body{display:flex;flex-direction:column;overflow:hidden;min-height:0}
+[data-testid="signed-in"]{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+.cmf-account{flex:0 0 auto}
+.cmf-workspace{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+.cmf-workspace>section{flex:0 0 auto}
+.cmf-workspace>section[data-testid="window-list"]{display:flex;flex-direction:column;flex:1 1 auto;min-height:120px;overflow:hidden}
+.cmf-workspace>section[data-testid="window-list"] .cmf-session-list{flex:1 1 auto;min-height:304px;overflow-y:auto;align-content:start}

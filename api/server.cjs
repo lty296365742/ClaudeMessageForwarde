@@ -47994,7 +47994,13 @@ async function buildApp(overrides = {}) {
   const config = loadConfig(overrides);
   const db = openDatabase(config.dataDir);
   const app = (0, import_fastify.default)({
-    logger: overrides.logger ?? config.env !== "test",
+    logger: overrides.logger ?? (config.env === "test" ? false : {
+      redact: [
+        "req.headers.authorization",
+        "req.body.apiKey",
+        "req.body.items[*].apiKey",
+      ],
+    }),
     trustProxy: config.trustProxy,
     bodyLimit: 1024 * 1024,
     requestTimeout: 0,
@@ -48093,6 +48099,10 @@ async function buildApp(overrides = {}) {
   const requireAccount = (request, reply) => accountFromRequest(request, reply, config, db);
   registerRelay(app, db, config, requireAccount);
   registerWindows(app, db, requireAccount);
+  require("./summary.cjs").registerSummary(app, db, requireAccount, {
+    fixture: overrides.summaryFixture,
+    fixtureSlowMs: overrides.summaryFixtureSlowMs,
+  });
   return { app, config };
 }
 function parseBody3(schema, body, reply) {
