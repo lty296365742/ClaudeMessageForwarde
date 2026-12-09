@@ -54,7 +54,9 @@ main:has([data-testid="signed-in"]) [data-testid="account-name"]{color:#141413;f
 
 /* Section title; hide help copy and mapping UUID */
 [data-testid="window-list"]{margin-top:2rem;padding-bottom:5.5rem}
-[data-testid="window-list"]>h3{font-size:.9375rem;font-weight:600;color:#141413;letter-spacing:0}
+[data-testid="window-list"]>h3,.cmf-window-list-head h3{font-size:.9375rem;font-weight:600;color:#141413;letter-spacing:0;margin:0}
+.cmf-window-list-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.cmf-clear-expired{flex:0 0 auto;height:32px;margin:0;padding:0 12px;border:0;border-radius:9999px;background:#fff;color:#141413;font-size:13px;font-weight:600;line-height:1;cursor:pointer;box-shadow:0 1px 2px rgba(20,20,19,.06),0 4px 10px rgba(20,20,19,.08)}
 [data-testid="window-list"]>p.mt-1{display:none}
 [data-testid="window-session"]{display:none!important}
 
