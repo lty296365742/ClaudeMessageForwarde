@@ -22,7 +22,7 @@ if (process.platform === "win32") {
   app.setAppUserModelId("app.claudemessageforwarde.desktop");
 }
 
-const DEFAULT_SERVER_URL = "http://127.0.0.1:8787";
+const DEFAULT_SERVER_URL = "http://116.62.231.3:8787";
 const HEARTBEAT_MS = 2000;
 
 function sessionPath() {

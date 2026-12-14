@@ -70,20 +70,20 @@ API 和网页跑在同一台正在运行 Claude Code 的 Windows 电脑上。手
 
 1. 在 `api/` 中运行 `start-api.bat`。API 监听 `0.0.0.0:8787`。在这台电脑上访问 `http://127.0.0.1:8787`。
 2. 在 `web/` 中运行 `start-web.bat`。网页监听 `0.0.0.0:43123`。这个脚本只在电脑上运行。
-3. 需要桌面端时，启动已安装的 ClaudeMessageForwarde。桌面应用默认连接本机 API `http://127.0.0.1:8787`。
+3. 需要桌面端时，启动已安装的 ClaudeMessageForwarde。发布默认的「服务器」是 `http://116.62.231.3:8787`。本机调试时，在登录页改成 `http://127.0.0.1:8787`。
 4. 在手机浏览器打开这台电脑的局域网地址，端口为 `43123`，形如 `http://<电脑局域网IPv4>:43123`。地址以电脑当前的局域网 IPv4 为准，可在电脑上用 `ipconfig` 查看。
 
 不要在手机上打开 `127.0.0.1`。该地址指向手机自己，打不开电脑上的页面，也连不上电脑上的 API。
 
-手机访问时，把 API 指到电脑的局域网地址。可以修改 `web/web/cmf-config.json` 里的 `apiBase`，或在页面地址后加上 `?api=http://<电脑局域网IPv4>:8787`。电脑本机浏览器可以继续使用默认的 `http://127.0.0.1:8787`。
+手机访问时，把 API 指到电脑的局域网地址。发布用的 `web/web/cmf-config.json` 里 `apiBase` 默认是 `http://116.62.231.3:8787`。本机调试时，把 `apiBase` 改成 `http://127.0.0.1:8787`，或打开 `http://127.0.0.1:43123/?api=http://127.0.0.1:8787`。手机则修改 `apiBase`，或在页面地址后加上 `?api=http://<电脑局域网IPv4>:8787`。
 
 ### 互联网（服务器部署服务端）
 
-把 API 部署到一台可以从互联网访问的机器上。手机和电脑通过互联网访问它，不必在同一个局域网。网页若也由这台机器提供，把 `web/` 一起放上并启动。Claude Code 和 PermissionRequest 钩子仍在 Windows 电脑上，这台电脑必须能访问同一个 API。
+API 在阿里云上：`http://116.62.231.3:8787`。手机网页在 `http://116.62.231.3:8790/`。Windows 电脑上只打开桌面应用，不必运行 `start-api.bat`。Claude Code 和 PermissionRequest 钩子仍在这台 Windows 电脑上，它必须能访问这个 API。
 
-1. 服务器使用 Node.js 22。API 监听 `0.0.0.0:8787`。网页若在这台机器上，监听 `0.0.0.0:43123`。服务器若是 Windows，在服务器上运行 `start-api.bat` 和 `start-web.bat`。这台机器要允许从互联网访问 8787；同时提供网页时，再允许访问 43123。
-2. 手机和电脑打开 `http://<服务器公网地址或域名>:43123`。把 API 指到 `http://<服务器公网地址或域名>:8787`：修改 `web/web/cmf-config.json` 的 `apiBase`，或在页面地址后加上 `?api=http://<服务器公网地址或域名>:8787`。浏览器若已经保存过别的 API 地址，用带 `?api=` 的地址打开一次。不要使用 `127.0.0.1`。
-3. 在 Windows 电脑上打开桌面应用。登录页的「服务器」默认是 `http://127.0.0.1:8787`，改成 `http://<服务器公网地址或域名>:8787` 后再登录。钩子没有单独的地址项，它使用桌面应用保存的这个地址。
+1. 手机浏览器打开 `http://116.62.231.3:8790/`。发布用的 `web/web/cmf-config.json` 里 `apiBase` 默认是 `http://116.62.231.3:8787`。浏览器若已经保存过别的 API 地址，用 `http://116.62.231.3:8790/?api=http://116.62.231.3:8787` 打开一次。不要使用 `127.0.0.1`。
+2. 在 Windows 电脑上打开桌面应用。没有保存过服务器地址时，登录页的「服务器」是 `http://116.62.231.3:8787`，直接登录。已经保存过的地址会继续使用。钩子没有单独的地址项，它使用桌面应用保存的这个地址。
+3. 只有在本机调试时，才把「服务器」或 `?api=` 改成 `http://127.0.0.1:8787`，并在这台电脑上运行 `api/start-api.bat`。
 
 ## 仓库结构
 
@@ -91,7 +91,7 @@ API 和网页跑在同一台正在运行 Claude Code 的 Windows 电脑上。手
 | --- | --- |
 | `api/` | Fastify API，使用 SQLite 保存账号与审批记录。入口是 `api/server.cjs`，用 `api/start-api.bat` 启动。 |
 | `web/` | Next.js 静态导出（`web/web/`）以及小型静态文件服务器 `web/web-server.cjs`，用 `web/start-web.bat` 启动。 |
-| `desktop/` | Electron 0.3.0。主进程在 `desktop/electron/`，界面在 `desktop/dist/`。桌面应用默认连接本机 API。 |
+| `desktop/` | Electron 0.3.0。主进程在 `desktop/electron/`，界面在 `desktop/dist/`。桌面应用默认连接 `http://116.62.231.3:8787`。 |
 | `hooks/` | PowerShell PermissionRequest 钩子 `hooks/cmf-permission-request.ps1`，以及注册模块 `hooks/register-hook.cjs`。 |
 | `docs/images/` | 上文功能演示使用的截图。 |
 

@@ -12174,7 +12174,7 @@ function mg() {
   return (i(), (Es.exports = dg()), Es.exports);
 }
 var hg = mg();
-const ws = "http://127.0.0.1:8787";
+const ws = "http://116.62.231.3:8787";
 function Cs(i) {
   return i.trim().replace(/\/+$/, "");
 }
