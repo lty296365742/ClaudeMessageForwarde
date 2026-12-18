@@ -30,6 +30,24 @@ foreach ($candidate in $sessionCandidates) {
 }
 if ($null -eq $session) { exit 1 }
 
+$computerId = $null
+$computerName = $null
+$computerCandidates = @(
+  (Join-Path $env:APPDATA 'ClaudeMessageForwarde\computer.json'),
+  (Join-Path $env:APPDATA '@cmf\desktop\computer.json')
+)
+foreach ($candidate in $computerCandidates) {
+  if (-not (Test-Path -LiteralPath $candidate)) { continue }
+  try {
+    $computer = $utf8.GetString([System.IO.File]::ReadAllBytes($candidate)) | ConvertFrom-Json
+    if (-not [string]::IsNullOrWhiteSpace($computer.computerId)) {
+      $computerId = [string]$computer.computerId
+      if (-not [string]::IsNullOrWhiteSpace($computer.hostname)) { $computerName = [string]$computer.hostname }
+      break
+    }
+  } catch { }
+}
+
 $toolName = [string]$call.tool_name
 $deniedByRule = $false
 $settingsPath = Join-Path $env:USERPROFILE '.claude\settings.json'
@@ -53,6 +71,8 @@ $body = @{
   deniedByRule = [bool]$deniedByRule
 }
 if ($call.session_id) { $body.sessionId = [string]$call.session_id }
+if ($computerId) { $body.computerId = $computerId }
+if ($computerName) { $body.hostname = $computerName }
 
 # Walk parents from this hook process the same way desktop discovery walks
 # from Claude: shell (powershell/pwsh/cmd), then Windows Terminal host.

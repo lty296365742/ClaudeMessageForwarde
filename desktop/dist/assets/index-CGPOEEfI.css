@@ -90,4 +90,4 @@ section.mt-8[data-testid="window-list"]{margin-top:12px}
 .cmf-workspace{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 .cmf-workspace>section{flex:0 0 auto}
 .cmf-workspace>section[data-testid="window-list"]{display:flex;flex-direction:column;flex:1 1 auto;min-height:120px;overflow:hidden}
-.cmf-workspace>section[data-testid="window-list"] .cmf-session-list{flex:1 1 auto;min-height:304px;overflow-y:auto;align-content:start}
+.cmf-workspace>section[data-testid="window-list"] .cmf-session-list{flex:1 1 auto;min-height:0;overflow-y:auto;align-content:start}

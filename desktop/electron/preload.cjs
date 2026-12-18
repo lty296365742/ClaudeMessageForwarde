@@ -1,6 +1,10 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+const computer = ipcRenderer.sendSync("computer:get");
+
 contextBridge.exposeInMainWorld("desktop", {
+  computerId: computer && typeof computer.computerId === "string" ? computer.computerId : "",
+  hostname: computer && typeof computer.hostname === "string" ? computer.hostname : "",
   getSession: () => ipcRenderer.invoke("session:get"),
   setSession: (session) => ipcRenderer.invoke("session:set", session),
   clearToken: () => ipcRenderer.invoke("session:clear-token"),

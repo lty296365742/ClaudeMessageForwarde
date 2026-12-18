@@ -12290,23 +12290,43 @@ function Ag(i, o, r, f) {
     body: f,
   });
 }
+function cmfComputerId() {
+  const desktop = typeof window !== "undefined" ? window.desktop : null;
+  return desktop && typeof desktop.computerId === "string" ? desktop.computerId : "";
+}
+function cmfComputerBody(body) {
+  const computerId = cmfComputerId();
+  if (!computerId || !body || typeof body !== "object") return body;
+  const desktop = window.desktop;
+  const next = { ...body, computerId };
+  if (desktop && typeof desktop.hostname === "string" && desktop.hostname) {
+    next.hostname = desktop.hostname.slice(0, 63);
+  }
+  return next;
+}
 function _s(i, o) {
-  return Ge(i, "/api/v1/windows", { token: o });
+  const computerId = cmfComputerId();
+  const path = computerId
+    ? `/api/v1/windows?computerId=${encodeURIComponent(computerId)}`
+    : "/api/v1/windows";
+  return Ge(i, path, { token: o });
 }
 function Ns(i, o, r) {
-  return Ge(i, `/api/v1/windows/${encodeURIComponent(r)}`, {
+  const computerId = cmfComputerId();
+  const query = computerId ? `?computerId=${encodeURIComponent(computerId)}` : "";
+  return Ge(i, `/api/v1/windows/${encodeURIComponent(r)}${query}`, {
     token: o,
     method: "DELETE",
   });
 }
 function Eg(i, o, r) {
-  return Ge(i, "/api/v1/windows", { token: o, body: r });
+  return Ge(i, "/api/v1/windows", { token: o, body: cmfComputerBody(r) });
 }
 function Tg(i, o, r, f) {
   return Ge(i, `/api/v1/windows/${encodeURIComponent(r)}`, {
     token: o,
     method: "PATCH",
-    body: f,
+    body: cmfComputerBody(f),
   });
 }
 const Ye = {
@@ -12488,16 +12508,17 @@ function qg(i, o) {
   return o ? i.filter((r) => r.sessionId === o) : [];
 }
 function Cg(i, o) {
+  const localId = cmfComputerId();
   const r = new Set(i.map((g) => g.sessionId).filter((g) => !!g)),
     f = [];
-  for (const g of o)
-    !g.sessionId ||
-      r.has(g.sessionId) ||
-      f.some((T) => T.sessionId === g.sessionId) ||
-      f.push({
-        sessionId: g.sessionId,
-        label: g.sessionLabel || `会话 ${g.sessionId}`,
-      });
+  for (const g of o) {
+    if (!g.sessionId || r.has(g.sessionId) || f.some((T) => T.sessionId === g.sessionId)) continue;
+    if (g.computerBound && g.computerId !== localId) continue;
+    f.push({
+      sessionId: g.sessionId,
+      label: g.sessionLabel || `会话 ${g.sessionId}`,
+    });
+  }
   return f;
 }
 var Hg = Object.defineProperty,

@@ -46155,6 +46155,10 @@ function loadConfig(overrides = {}) {
   if (testRelayWaitMs !== void 0 && (!Number.isInteger(testRelayWaitMs) || testRelayWaitMs < 1 || testRelayWaitMs > 6e4)) {
     throw new Error("testRelayWaitMs must be an integer from 1 to 60000.");
   }
+  const testDesktopStaleMs = env === "test" && overrides.testDesktopStaleMs !== void 0 ? overrides.testDesktopStaleMs : void 0;
+  if (testDesktopStaleMs !== void 0 && (!Number.isInteger(testDesktopStaleMs) || testDesktopStaleMs < 1 || testDesktopStaleMs > 6e4)) {
+    throw new Error("testDesktopStaleMs must be an integer from 1 to 60000.");
+  }
   return {
     env,
     host: overrides.host ?? process.env.HOST ?? "0.0.0.0",
@@ -46165,7 +46169,8 @@ function loadConfig(overrides = {}) {
     bcryptCost,
     trustProxy: overrides.trustProxy ?? process.env.TRUST_PROXY === "1",
     relayTimeoutSeconds,
-    testRelayWaitMs
+    testRelayWaitMs,
+    testDesktopStaleMs
   };
 }
 function readRelayTimeout(override) {
@@ -46270,15 +46275,7 @@ function migrate(db) {
   ensureUnlinkSchema(db);
   ensureColumn(db, "console_windows", "host_hwnd", "ALTER TABLE console_windows ADD COLUMN host_hwnd INTEGER");
   ensureColumn(db, "unlinked_associations", "host_hwnd", "ALTER TABLE unlinked_associations ADD COLUMN host_hwnd INTEGER");
-  db.exec(`
-    DROP INDEX IF EXISTS console_windows_user_host;
-    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_user_host_hwnd
-      ON console_windows(user_id, host_kind, host_hwnd)
-      WHERE host_hwnd IS NOT NULL;
-    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_user_host_pid
-      ON console_windows(user_id, host_kind, host_pid)
-      WHERE host_kind IS NOT NULL AND host_pid IS NOT NULL AND host_hwnd IS NULL;
-  `);
+  ensureComputerSchema(db);
   recordMigration(db, 1);
   recordMigration(db, 2);
   recordMigration(db, 3);
@@ -46286,6 +46283,76 @@ function migrate(db) {
   recordMigration(db, 5);
   recordMigration(db, 6);
   recordMigration(db, 7);
+  recordMigration(db, 8);
+}
+function ensureComputerSchema(db) {
+  ensureColumn(db, "console_windows", "computer_id", "ALTER TABLE console_windows ADD COLUMN computer_id TEXT");
+  ensureColumn(db, "unlinked_associations", "computer_id", "ALTER TABLE unlinked_associations ADD COLUMN computer_id TEXT");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS computers (
+      user_id TEXT NOT NULL REFERENCES users(id),
+      computer_id TEXT NOT NULL,
+      hostname TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, computer_id)
+    );
+  `);
+  const tableSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'console_windows'").get();
+  if (tableSql && typeof tableSql.sql === "string" && tableSql.sql.includes("UNIQUE (user_id, shell, pid, started_at)")) {
+    db.pragma("foreign_keys = OFF");
+    db.exec(`
+      CREATE TABLE console_windows_next (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id),
+        shell TEXT NOT NULL,
+        pid INTEGER NOT NULL,
+        started_at TEXT NOT NULL DEFAULT '',
+        label TEXT NOT NULL,
+        claude_pid INTEGER,
+        command_hint TEXT,
+        session_id TEXT,
+        created_at TEXT NOT NULL,
+        host_kind TEXT,
+        host_pid INTEGER,
+        host_hwnd INTEGER,
+        computer_id TEXT
+      );
+      INSERT INTO console_windows_next (
+        id, user_id, shell, pid, started_at, label, claude_pid, command_hint, session_id, created_at,
+        host_kind, host_pid, host_hwnd, computer_id
+      )
+      SELECT
+        id, user_id, shell, pid, started_at, label, claude_pid, command_hint, session_id, created_at,
+        host_kind, host_pid, host_hwnd, computer_id
+      FROM console_windows;
+      DROP TABLE console_windows;
+      ALTER TABLE console_windows_next RENAME TO console_windows;
+    `);
+    db.pragma("foreign_keys = ON");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS console_windows_user ON console_windows(user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_user_session
+      ON console_windows(user_id, session_id)
+      WHERE session_id IS NOT NULL;
+    DROP INDEX IF EXISTS console_windows_user_host;
+    DROP INDEX IF EXISTS console_windows_user_host_hwnd;
+    DROP INDEX IF EXISTS console_windows_user_host_pid;
+    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_computer_hwnd
+      ON console_windows(user_id, computer_id, host_kind, host_hwnd)
+      WHERE computer_id IS NOT NULL AND host_hwnd IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_computer_pid
+      ON console_windows(user_id, computer_id, host_kind, host_pid)
+      WHERE computer_id IS NOT NULL AND host_kind IS NOT NULL AND host_pid IS NOT NULL AND host_hwnd IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_legacy_hwnd
+      ON console_windows(user_id, host_kind, host_hwnd)
+      WHERE computer_id IS NULL AND host_hwnd IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS console_windows_legacy_pid
+      ON console_windows(user_id, host_kind, host_pid)
+      WHERE computer_id IS NULL AND host_kind IS NOT NULL AND host_pid IS NOT NULL AND host_hwnd IS NULL;
+    CREATE INDEX IF NOT EXISTS console_windows_user_computer ON console_windows(user_id, computer_id);
+    CREATE INDEX IF NOT EXISTS unlinked_associations_computer ON unlinked_associations(user_id, computer_id);
+  `);
 }
 function recordMigration(db, version) {
   const existing = db.prepare("SELECT version FROM schema_migrations WHERE version = ?").get(version);
@@ -46326,10 +46393,11 @@ function rememberUnlinkedWindow(db, userId, windowRow) {
   const hostKind = windowRow.host_kind === "windowsterminal" || windowRow.host_kind === "console" ? windowRow.host_kind : windowRow.host_kind || null;
   const hostPid = windowRow.host_pid == null || windowRow.host_pid === "" ? null : Number(windowRow.host_pid);
   const hostHwnd = windowRow.host_hwnd == null || windowRow.host_hwnd === "" ? null : Number(windowRow.host_hwnd);
+  const computerId = typeof windowRow.computer_id === "string" && windowRow.computer_id ? windowRow.computer_id : null;
   db.prepare(
     `INSERT INTO unlinked_associations (
-      id, user_id, session_id, pid, claude_pid, host_kind, host_pid, host_hwnd, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      id, user_id, session_id, pid, claude_pid, host_kind, host_pid, host_hwnd, computer_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     newUnlinkId(),
     userId,
@@ -46339,6 +46407,7 @@ function rememberUnlinkedWindow(db, userId, windowRow) {
     hostKind,
     Number.isInteger(hostPid) ? hostPid : null,
     Number.isInteger(hostHwnd) ? hostHwnd : null,
+    computerId,
     (/* @__PURE__ */ new Date()).toISOString()
   );
 }
@@ -46346,6 +46415,9 @@ function listUnlinkedAssociations(db, userId) {
   return db.prepare(`SELECT * FROM unlinked_associations WHERE user_id = ?`).all(userId);
 }
 function identityMatchesUnlink(row, identity) {
+  const rowComputer = row.computer_id || null;
+  const identityComputer = identity?.computerId || null;
+  if (rowComputer !== identityComputer) return false;
   const sessionId = identity?.sessionId || null;
   if (row.session_id && sessionId && row.session_id === sessionId) return true;
   const claudePid = Number.isInteger(identity?.claudePid) ? identity.claudePid : null;
@@ -46378,10 +46450,11 @@ function rememberSessionOnUnlink(db, userId, sessionId, identity) {
     return;
   }
   const source = matches[0];
+  const computerId = source?.computer_id ?? identity?.computerId ?? null;
   db.prepare(
     `INSERT INTO unlinked_associations (
-      id, user_id, session_id, pid, claude_pid, host_kind, host_pid, host_hwnd, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      id, user_id, session_id, pid, claude_pid, host_kind, host_pid, host_hwnd, computer_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     newUnlinkId(),
     userId,
@@ -46391,14 +46464,16 @@ function rememberSessionOnUnlink(db, userId, sessionId, identity) {
     source?.host_kind ?? identity?.hostKind ?? null,
     source?.host_pid ?? (Number.isInteger(identity?.hostPid) ? identity.hostPid : null),
     source?.host_hwnd ?? (Number.isInteger(identity?.hostHwnd) ? identity.hostHwnd : null),
+    computerId || null,
     (/* @__PURE__ */ new Date()).toISOString()
   );
 }
 function clearUnlinkedAssociations(db, userId, identity) {
+  const computerId = identity?.computerId || null;
   const matches = findMatchingUnlinks(db, userId, identity);
   const sessionIds = new Set(matches.map((row) => row.session_id).filter(Boolean));
   if (identity?.sessionId) sessionIds.add(identity.sessionId);
-  const extra = sessionIds.size ? listUnlinkedAssociations(db, userId).filter((row) => row.session_id && sessionIds.has(row.session_id)) : [];
+  const extra = sessionIds.size ? listUnlinkedAssociations(db, userId).filter((row) => row.session_id && sessionIds.has(row.session_id) && (row.computer_id || null) === computerId) : [];
   const ids = new Set([...matches, ...extra].map((row) => row.id));
   for (const id of ids) {
     db.prepare(`DELETE FROM unlinked_associations WHERE id = ? AND user_id = ?`).run(id, userId);
@@ -46408,7 +46483,7 @@ function clearUnlinkedAssociations(db, userId, identity) {
 function isHiddenUnlinkedRequest(db, userId, row, mappedSessionIds) {
   if (row.session_id && mappedSessionIds.has(row.session_id)) return false;
   if (!row.session_id) return false;
-  return isAssociationSuppressed(db, userId, { sessionId: row.session_id });
+  return listUnlinkedAssociations(db, userId).some((item) => item.session_id === row.session_id);
 }
 function bindRememberedSessionIfNeeded(db, userId, windowRow, sessionIds) {
   if (!windowRow || windowRow.session_id) return windowRow;
@@ -46420,15 +46495,19 @@ function bindRememberedSessionIfNeeded(db, userId, windowRow, sessionIds) {
   return db.prepare(`SELECT * FROM console_windows WHERE id = ?`).get(windowRow.id);
 }
 function reassociateClearAndBind(db, userId, windowRow, identity) {
-  const sessionIds = clearUnlinkedAssociations(db, userId, {
+  const scoped = {
     sessionId: identity?.sessionId || windowRow?.session_id || null,
     pid: identity?.pid ?? windowRow?.pid,
     claudePid: identity?.claudePid ?? windowRow?.claude_pid,
     hostKind: identity?.hostKind ?? windowRow?.host_kind,
     hostPid: identity?.hostPid ?? windowRow?.host_pid,
-    hostHwnd: identity?.hostHwnd ?? windowRow?.host_hwnd
-  });
-  return bindRememberedSessionIfNeeded(db, userId, windowRow, sessionIds);
+    hostHwnd: identity?.hostHwnd ?? windowRow?.host_hwnd,
+    computerId: identity?.computerId ?? windowRow?.computer_id ?? null
+  };
+  const sessionIds = clearUnlinkedAssociations(db, userId, scoped);
+  const bound = bindRememberedSessionIfNeeded(db, userId, windowRow, sessionIds);
+  if (scoped.computerId) clearUnlinkedAssociations(db, userId, { ...scoped, computerId: null });
+  return db.prepare(`SELECT * FROM console_windows WHERE id = ?`).get((bound ?? windowRow).id);
 }
 
 function findUserById(db, id) {
@@ -46486,6 +46565,9 @@ var relayMessages = {
   windowClosedRelease: "\u7A97\u53E3\u5DF2\u5173\u95ED\uFF0C\u5DF2\u91CA\u653E"
 };
 var idPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+var computerIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+var computerIdMessage = "电脑标识需要 8 到 128 位，只能用字母、数字、点、下划线、冒号和连字符";
+var legacyClientMessage = "旧版没有电脑标识，不能改写已有关联。";
 var submitSchema = external_exports.object({
   requestId: external_exports.string({ required_error: relayMessages.requestId }).regex(idPattern, relayMessages.requestIdRule),
   sessionId: external_exports.string().regex(idPattern, relayMessages.sessionIdRule).optional(),
@@ -46497,7 +46579,10 @@ var submitSchema = external_exports.object({
   pid: external_exports.number().int().positive().optional(),
   claudePid: external_exports.number().int().positive().optional(),
   hostKind: external_exports.enum(["windowsterminal", "console"]).optional(),
-  hostPid: external_exports.number().int().positive().optional()
+  hostPid: external_exports.number().int().positive().optional(),
+  hostHwnd: external_exports.number().int().positive().optional(),
+  computerId: external_exports.string().trim().regex(computerIdPattern, computerIdMessage).optional(),
+  hostname: external_exports.string().trim().max(63).optional()
 });
 var decisionSchema = external_exports.object({
   behavior: external_exports.enum(["allow", "deny"], { required_error: relayMessages.behavior, invalid_type_error: relayMessages.behavior }),
@@ -46520,20 +46605,19 @@ function registerRelay(app, db, config, requireAccount) {
     if (!account) return;
     const body = parseBody(submitSchema, request.body, reply);
     if (!body) return;
-    if (body.sessionId) {
-      bindSessionToProcessWindow(db, account.id, body.sessionId, {
+    if (body.sessionId && body.computerId) {
+      upsertComputer(db, account.id, body.computerId, body.hostname);
+      const relayIdentity = {
         pid: body.pid,
         claudePid: body.claudePid,
         hostKind: body.hostKind,
-        hostPid: body.hostPid
-      });
+        hostPid: body.hostPid,
+        hostHwnd: body.hostHwnd,
+        computerId: body.computerId
+      };
+      bindSessionToProcessWindow(db, account.id, body.sessionId, relayIdentity);
       if (!findBySession(db, account.id, body.sessionId)) {
-        rememberSessionOnUnlink(db, account.id, body.sessionId, {
-          pid: body.pid,
-          claudePid: body.claudePid,
-          hostKind: body.hostKind,
-          hostPid: body.hostPid
-        });
+        rememberSessionOnUnlink(db, account.id, body.sessionId, relayIdentity);
       }
     }
     const timeoutSeconds = body.timeoutSeconds ?? config.relayTimeoutSeconds;
@@ -46663,8 +46747,8 @@ function registerRelay(app, db, config, requireAccount) {
     const labels = new Map(windows.map((item) => [item.session_id, item.label]));
     const mapped = new Set(windows.map((item) => item.session_id));
     return {
-      requests: pending.filter((row) => !isHiddenUnlinkedRequest(db, account.id, row, mapped)).map((row) => toVisible(row, labels.get(row.session_id ?? "") ?? null, "pending")),
-      blocked: blocked.filter((row) => !isHiddenUnlinkedRequest(db, account.id, row, mapped)).map((row) => toVisible(row, labels.get(row.session_id ?? "") ?? null, "denied"))
+      requests: pending.filter((row) => !isHiddenUnlinkedRequest(db, account.id, row, mapped)).map((row) => toVisible(row, labels.get(row.session_id ?? "") ?? null, "pending", boundComputer(db, account.id, row.session_id))),
+      blocked: blocked.filter((row) => !isHiddenUnlinkedRequest(db, account.id, row, mapped)).map((row) => toVisible(row, labels.get(row.session_id ?? "") ?? null, "denied", boundComputer(db, account.id, row.session_id)))
     };
   });
   app.get("/api/v1/relay/requests/:requestId", async (request, reply) => {
@@ -46800,9 +46884,10 @@ function requestSummary(toolName, toolInput, summary) {
   const clipped = detail.length > 120 ? `${detail.slice(0, 117)}...` : detail;
   return `${toolName}\uFF1A${clipped}`;
 }
-function toVisible(row, windowLabel, status) {
+function toVisible(row, windowLabel, status, computer) {
   const toolInput = JSON.parse(row.tool_input);
   const sessionLabel = windowLabel ? windowLabel : row.session_id ? `\u4F1A\u8BDD ${row.session_id}` : "\u672A\u8BC6\u522B\u4F1A\u8BDD";
+  const bound = computer && computer.computerBound === true;
   return {
     requestId: row.request_id,
     sessionId: row.session_id,
@@ -46812,7 +46897,11 @@ function toVisible(row, windowLabel, status) {
     toolInput,
     status,
     deniedByRule: row.denied_by_rule === 1,
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    computerBound: bound,
+    computerId: bound ? computer.computerId || null : null,
+    computerName: bound ? computer.computerName || null : null,
+    windowId: bound ? computer.windowId || null : null
   };
 }
 function toRecord(row) {
@@ -46870,7 +46959,9 @@ var associateSchema = external_exports.object({
   hostKind: external_exports.enum(["windowsterminal", "console"]).nullable().optional(),
   hostPid: external_exports.number().int().positive().nullable().optional(),
   hostHwnd: external_exports.number().int().positive().nullable().optional(),
-  source: external_exports.enum(["manual", "auto"]).optional()
+  source: external_exports.enum(["manual", "auto"]).optional(),
+  computerId: external_exports.string().trim().regex(computerIdPattern, computerIdMessage).optional(),
+  hostname: external_exports.string().trim().max(63).optional()
 });
 var windowUpdateSchema = external_exports.object({
   shell: external_exports.enum(["powershell", "cmd"], { invalid_type_error: windowMessages.shell }),
@@ -46881,13 +46972,29 @@ var windowUpdateSchema = external_exports.object({
   commandHint: external_exports.string().trim().max(160).nullable().optional(),
   hostKind: external_exports.enum(["windowsterminal", "console"]).nullable().optional(),
   hostPid: external_exports.number().int().positive().nullable().optional(),
-  hostHwnd: external_exports.number().int().positive().nullable().optional()
+  hostHwnd: external_exports.number().int().positive().nullable().optional(),
+  computerId: external_exports.string().trim().regex(computerIdPattern, computerIdMessage).optional(),
+  hostname: external_exports.string().trim().max(63).optional()
 });
 var mapSchema = external_exports.object({
-  sessionId: external_exports.string().regex(idPattern2, windowMessages.sessionId).nullable()
+  sessionId: external_exports.string().regex(idPattern2, windowMessages.sessionId).nullable(),
+  computerId: external_exports.string().trim().regex(computerIdPattern, computerIdMessage).optional()
 });
 var DESKTOP_STATUS_STALE_MS = 15e3;
+var UNLABELED_COMPUTER_NAME = "\u672A\u6807\u660E\u7535\u8111";
 var desktopPresenceByUser = /* @__PURE__ */ new Map();
+var desktopStaleMsByDb = /* @__PURE__ */ new WeakMap();
+function staleMsFor(db) {
+  return desktopStaleMsByDb.get(db) || DESKTOP_STATUS_STALE_MS;
+}
+function computerPresenceMap(userId) {
+  let map = desktopPresenceByUser.get(userId);
+  if (!map) {
+    map = /* @__PURE__ */ new Map();
+    desktopPresenceByUser.set(userId, map);
+  }
+  return map;
+}
 function toStatusInt(value) {
   if (typeof value === "string" && value.trim() !== "") {
     const parsed = Number(value);
@@ -46899,43 +47006,55 @@ function asStatusInts(value) {
   const list = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value];
   return list.map(toStatusInt).filter((item) => item != null);
 }
-function readDesktopPresence(userId) {
-  const row = desktopPresenceByUser.get(userId);
+function cleanHostname(value) {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(/[\u0000-\u001F]/g, "").trim();
+  if (!cleaned) return null;
+  return cleaned.slice(0, 63);
+}
+function readComputerPresence(db, userId, computerId) {
+  const staleAfterMs = staleMsFor(db);
+  if (!computerId) {
+    return { fresh: false, online: false, observedAt: null, receivedAt: null, staleAfterMs, liveHwnds: [], livePids: [] };
+  }
+  const row = computerPresenceMap(userId).get(computerId);
   if (!row || row.online === false) {
     return {
       fresh: false,
-      observedAt: (row == null ? void 0 : row.observedAt) ?? null,
-      receivedAt: (row == null ? void 0 : row.receivedAt) ?? null,
-      staleAfterMs: DESKTOP_STATUS_STALE_MS,
+      online: false,
+      observedAt: row?.observedAt ?? null,
+      receivedAt: row?.receivedAt ?? null,
+      staleAfterMs,
       liveHwnds: [],
       livePids: []
     };
   }
-  const fresh = Number.isFinite(row.receivedAt) && Date.now() - row.receivedAt < DESKTOP_STATUS_STALE_MS;
+  const fresh = Number.isFinite(row.receivedAt) && Date.now() - row.receivedAt < staleAfterMs;
   return {
     fresh,
+    online: true,
     observedAt: row.observedAt ?? null,
     receivedAt: row.receivedAt ?? null,
-    staleAfterMs: DESKTOP_STATUS_STALE_MS,
+    staleAfterMs,
     liveHwnds: fresh ? row.liveHwnds : [],
     livePids: fresh ? row.livePids : []
   };
 }
-function windowStatusOf(row, presence) {
+function windowStatusOf(db, row) {
+  if (!row || !row.computer_id) return "unknown";
   const hwnd = toStatusInt(row.host_hwnd ?? row.hostHwnd);
   const pid = toStatusInt(row.host_pid ?? row.hostPid) ?? toStatusInt(row.pid);
   if (hwnd == null && pid == null) return "unknown";
-  if (!(presence == null ? void 0 : presence.fresh)) return "unknown";
+  const presence = readComputerPresence(db, row.user_id, row.computer_id);
+  if (!presence.fresh) return "unknown";
   if (hwnd != null) return presence.liveHwnds.includes(hwnd) ? "open" : "closed";
   return presence.livePids.includes(pid) ? "open" : "closed";
 }
 function sessionWindowIsClosed(db, userId, sessionId) {
   if (!sessionId) return false;
-  const presence = readDesktopPresence(userId);
-  if (!presence.fresh) return false;
   const win = findBySession(db, userId, sessionId);
-  if (!win) return false;
-  return windowStatusOf(win, presence) === "closed";
+  if (!win || !win.computer_id) return false;
+  return windowStatusOf(db, win) === "closed";
 }
 function releaseRequest(db, row, now) {
   const response = officialHookResponse({ behavior: "deny", message: relayMessages.windowClosedRelease });
@@ -46952,14 +47071,15 @@ function releaseRequest(db, row, now) {
   }
   return parseHookResponse(findRequest(db, row.request_id)?.hook_response_json) ?? response;
 }
-function releasePendingsForClosedWindows(db, userId) {
-  const presence = readDesktopPresence(userId);
+function releasePendingsForClosedWindows(db, userId, computerId) {
+  if (!computerId) return 0;
+  const presence = readComputerPresence(db, userId, computerId);
   if (!presence.fresh) return 0;
-  const windows = db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND session_id IS NOT NULL`).all(userId);
+  const windows = db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND computer_id = ? AND session_id IS NOT NULL`).all(userId, computerId);
   const now = /* @__PURE__ */ new Date();
   let released = 0;
   for (const win of windows) {
-    if (windowStatusOf(win, presence) !== "closed") continue;
+    if (windowStatusOf(db, win) !== "closed") continue;
     const rows = db.prepare(`SELECT * FROM relay_requests WHERE user_id = ? AND session_id = ? AND status = 'pending'`).all(userId, win.session_id);
     for (const row of rows) {
       releaseRequest(db, row, now);
@@ -46968,30 +47088,120 @@ function releasePendingsForClosedWindows(db, userId) {
   }
   return released;
 }
+function releaseClosedForAccount(db, userId) {
+  const owners = db.prepare(`SELECT DISTINCT computer_id FROM console_windows WHERE user_id = ? AND computer_id IS NOT NULL`).all(userId);
+  let released = 0;
+  for (const owner of owners) released += releasePendingsForClosedWindows(db, userId, owner.computer_id);
+  return released;
+}
+function upsertComputer(db, userId, computerId, hostname) {
+  if (!computerId) return;
+  const name = cleanHostname(hostname);
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const existing = db.prepare(`SELECT hostname FROM computers WHERE user_id = ? AND computer_id = ?`).get(userId, computerId);
+  if (!existing) {
+    db.prepare(`INSERT INTO computers (user_id, computer_id, hostname, updated_at) VALUES (?, ?, ?, ?)`).run(userId, computerId, name, now);
+    return;
+  }
+  if (name) {
+    db.prepare(`UPDATE computers SET hostname = ?, updated_at = ? WHERE user_id = ? AND computer_id = ?`).run(name, now, userId, computerId);
+  } else {
+    db.prepare(`UPDATE computers SET updated_at = ? WHERE user_id = ? AND computer_id = ?`).run(now, userId, computerId);
+  }
+}
+function computerDirectory(db, userId) {
+  const stored = db.prepare(`SELECT computer_id, hostname FROM computers WHERE user_id = ?`).all(userId);
+  const hostnames = new Map(stored.map((row) => [row.computer_id, typeof row.hostname === "string" ? row.hostname : ""]));
+  const owners = db.prepare(`SELECT DISTINCT computer_id FROM console_windows WHERE user_id = ? AND computer_id IS NOT NULL`).all(userId);
+  const counts = new Map();
+  for (const owner of owners) {
+    const hostname = (hostnames.get(owner.computer_id) || "").trim();
+    if (!hostname) continue;
+    const key = hostname.toLocaleLowerCase("en-US");
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return { hostnames, counts };
+}
+function displayComputerName(computerId, directory) {
+  if (!computerId) return UNLABELED_COMPUTER_NAME;
+  const hostname = (directory.hostnames.get(computerId) || "").trim();
+  const suffix = String(computerId).slice(-4);
+  if (!hostname) return suffix;
+  const key = hostname.toLocaleLowerCase("en-US");
+  if ((directory.counts.get(key) || 0) > 1) return `${hostname} ${suffix}`;
+  return hostname;
+}
+function boundComputer(db, userId, sessionId) {
+  if (!sessionId) return { computerBound: false, computerId: null, computerName: null, windowId: null };
+  const win = findBySession(db, userId, sessionId);
+  if (!win) return { computerBound: false, computerId: null, computerName: null, windowId: null };
+  const directory = computerDirectory(db, userId);
+  return {
+    computerBound: true,
+    computerId: win.computer_id || null,
+    computerName: displayComputerName(win.computer_id, directory),
+    windowId: win.id
+  };
+}
+function accountPresenceSummary(db, userId, directory) {
+  const names = directory || computerDirectory(db, userId);
+  const owners = db.prepare(`SELECT DISTINCT computer_id FROM console_windows WHERE user_id = ? AND computer_id IS NOT NULL`).all(userId);
+  const computers = owners.map((owner) => {
+    const presence = readComputerPresence(db, userId, owner.computer_id);
+    const hostname = names.hostnames.get(owner.computer_id) || null;
+    return {
+      computerId: owner.computer_id,
+      hostname: hostname || null,
+      computerName: displayComputerName(owner.computer_id, names),
+      fresh: presence.fresh,
+      observedAt: presence.observedAt
+    };
+  });
+  const observedAt = computers.map((item) => item.observedAt).filter(Boolean).sort().at(-1) ?? null;
+  return {
+    fresh: owners.length > 0 && computers.every((item) => item.fresh),
+    observedAt,
+    staleAfterMs: staleMsFor(db),
+    computers
+  };
+}
 var desktopStatusSchema = external_exports.object({
   liveHwnds: external_exports.array(external_exports.number().int().positive()).optional(),
   livePids: external_exports.array(external_exports.number().int().positive()).optional(),
   observedAt: external_exports.string().max(40).optional(),
-  online: external_exports.boolean().optional()
+  online: external_exports.boolean().optional(),
+  computerId: external_exports.string().trim().regex(computerIdPattern, computerIdMessage).optional(),
+  hostname: external_exports.string().trim().max(63).optional()
 });
-function registerWindows(app, db, requireAccount) {
+function registerWindows(app, db, requireAccount, options = {}) {
+  const staleMs = Number.isInteger(options.staleMs) && options.staleMs >= 1 ? options.staleMs : DESKTOP_STATUS_STALE_MS;
+  desktopStaleMsByDb.set(db, staleMs);
   app.get("/api/v1/windows", async (request, reply) => {
     const account = await requireAccount(request, reply);
     if (!account) return;
-    const query = external_exports.object({ sessionId: external_exports.string().optional() }).safeParse(request.query ?? {});
+    const query = external_exports.object({
+      sessionId: external_exports.string().optional(),
+      computerId: external_exports.string().regex(computerIdPattern, computerIdMessage).optional()
+    }).safeParse(request.query ?? {});
     if (!query.success) {
-      return reply.status(400).send({ error: { code: "INVALID_INPUT", message: windowMessages.sessionId } });
+      return reply.status(400).send({ error: { code: "INVALID_INPUT", message: query.error.issues[0]?.message ?? windowMessages.sessionId } });
     }
-    const presence = readDesktopPresence(account.id);
-    releasePendingsForClosedWindows(db, account.id);
-    const rows = query.data.sessionId ? db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND session_id = ? ORDER BY created_at DESC, id DESC`).all(account.id, query.data.sessionId) : db.prepare(`SELECT * FROM console_windows WHERE user_id = ? ORDER BY created_at DESC, id DESC`).all(account.id);
+    releaseClosedForAccount(db, account.id);
+    const directory = computerDirectory(db, account.id);
+    const clauses = ["user_id = ?"];
+    const params = [account.id];
+    if (query.data.sessionId) {
+      clauses.push("session_id = ?");
+      params.push(query.data.sessionId);
+    }
+    if (query.data.computerId) {
+      clauses.push("computer_id = ?");
+      params.push(query.data.computerId);
+    }
+    const rows = db.prepare(`SELECT * FROM console_windows WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC, id DESC`).all(...params);
     return {
-      windows: rows.map((row) => toWindow(row, presence)),
-      desktopPresence: {
-        fresh: presence.fresh,
-        observedAt: presence.observedAt,
-        staleAfterMs: presence.staleAfterMs
-      }
+      windows: rows.map((row) => toWindow(db, row, directory)),
+      desktopPresence: accountPresenceSummary(db, account.id, directory)
     };
   });
   app.post("/api/v1/windows/status", async (request, reply) => {
@@ -46999,26 +47209,30 @@ function registerWindows(app, db, requireAccount) {
     if (!account) return;
     const body = parseBody2(desktopStatusSchema, request.body, reply);
     if (!body) return;
+    if (!body.computerId) {
+      return { ok: true, ignored: true, fresh: false, staleAfterMs: staleMsFor(db) };
+    }
+    upsertComputer(db, account.id, body.computerId, body.hostname);
+    const observedAt = body.observedAt ?? (/* @__PURE__ */ new Date()).toISOString();
     if (body.online === false) {
-      desktopPresenceByUser.set(account.id, {
+      computerPresenceMap(account.id).set(body.computerId, {
         online: false,
         liveHwnds: [],
         livePids: [],
-        observedAt: body.observedAt ?? (/* @__PURE__ */ new Date()).toISOString(),
+        observedAt,
         receivedAt: Date.now()
       });
-      return { ok: true, fresh: false, staleAfterMs: DESKTOP_STATUS_STALE_MS };
+      return { ok: true, fresh: false, staleAfterMs: staleMsFor(db) };
     }
-    const observedAt = body.observedAt ?? (/* @__PURE__ */ new Date()).toISOString();
-    desktopPresenceByUser.set(account.id, {
+    computerPresenceMap(account.id).set(body.computerId, {
       online: true,
       liveHwnds: asStatusInts(body.liveHwnds),
       livePids: asStatusInts(body.livePids),
       observedAt,
       receivedAt: Date.now()
     });
-    const released = releasePendingsForClosedWindows(db, account.id);
-    return { ok: true, fresh: true, observedAt, staleAfterMs: DESKTOP_STATUS_STALE_MS, released };
+    const released = releasePendingsForClosedWindows(db, account.id, body.computerId);
+    return { ok: true, fresh: true, observedAt, staleAfterMs: staleMsFor(db), released };
   });
   app.delete("/api/v1/windows/:id", async (request, reply) => {
     const account = await requireAccount(request, reply);
@@ -47027,8 +47241,17 @@ function registerWindows(app, db, requireAccount) {
     if (!params.success) {
       return reply.status(400).send({ error: { code: "INVALID_INPUT", message: windowMessages.notFound } });
     }
+    const query = external_exports.object({
+      computerId: external_exports.string().regex(computerIdPattern, computerIdMessage).optional()
+    }).safeParse(request.query ?? {});
+    if (!query.success) {
+      return reply.status(400).send({ error: { code: "INVALID_INPUT", message: computerIdMessage } });
+    }
     const current = db.prepare(`SELECT * FROM console_windows WHERE id = ? AND user_id = ?`).get(params.data.id, account.id);
     if (!current) return reply.status(404).send({ error: { code: "NOT_FOUND", message: windowMessages.notFound } });
+    if (query.data.computerId && current.computer_id !== query.data.computerId) {
+      return reply.status(409).send({ error: { code: "COMPUTER_MISMATCH", message: "\u8FD9\u6761\u5173\u8054\u5C5E\u4E8E\u53E6\u4E00\u53F0\u7535\u8111\u3002" } });
+    }
     rememberUnlinkedWindow(db, account.id, current);
     db.prepare(`DELETE FROM console_windows WHERE id = ? AND user_id = ?`).run(current.id, account.id);
     return reply.status(204).send();
@@ -47039,48 +47262,63 @@ function registerWindows(app, db, requireAccount) {
     const body = parseBody2(associateSchema, request.body, reply);
     if (!body) return;
     const associateSource = body.source === "auto" ? "auto" : "manual";
-    const associateIdentity = {
+    const startedAt = body.startedAt ?? "";
+    const identity = {
       sessionId: body.sessionId ?? null,
+      shell: body.shell,
       pid: body.pid,
+      startedAt,
       claudePid: body.claudePid ?? null,
       hostKind: body.hostKind ?? null,
       hostPid: body.hostPid ?? null,
-      hostHwnd: body.hostHwnd ?? null
+      hostHwnd: body.hostHwnd ?? null,
+      computerId: body.computerId ?? null
     };
-    if (associateSource === "auto" && isAssociationSuppressed(db, account.id, associateIdentity)) {
-      return reply.status(409).send({ error: { code: "ASSOCIATION_SUPPRESSED", message: "该窗口已取消关联，自动模式不会再加回。你可以手动关联。" } });
+    if (!identity.computerId) {
+      if (listAccountMatches(db, account.id, identity).length > 0) {
+        return reply.status(409).send({ error: { code: "LEGACY_CLIENT", message: legacyClientMessage } });
+      }
+      if (associateSource === "auto" && isAssociationSuppressed(db, account.id, identity)) {
+        return reply.status(409).send({ error: { code: "ASSOCIATION_SUPPRESSED", message: "\u8BE5\u7A97\u53E3\u5DF2\u53D6\u6D88\u5173\u8054\uFF0C\u81EA\u52A8\u6A21\u5F0F\u4E0D\u4F1A\u518D\u52A0\u56DE\u3002\u4F60\u53EF\u4EE5\u624B\u52A8\u5173\u8054\u3002" } });
+      }
+    } else if (associateSource === "auto" && isAssociationSuppressed(db, account.id, identity)) {
+      return reply.status(409).send({ error: { code: "ASSOCIATION_SUPPRESSED", message: "\u8BE5\u7A97\u53E3\u5DF2\u53D6\u6D88\u5173\u8054\uFF0C\u81EA\u52A8\u6A21\u5F0F\u4E0D\u4F1A\u518D\u52A0\u56DE\u3002\u4F60\u53EF\u4EE5\u624B\u52A8\u5173\u8054\u3002" } });
     }
-    const startedAt = body.startedAt ?? "";
-    const byHwnd = body.hostKind && Number.isInteger(body.hostHwnd) ? db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND host_kind = ? AND host_hwnd = ?`).get(account.id, body.hostKind, body.hostHwnd) : void 0;
-    const byHost = !byHwnd && body.hostKind && body.hostPid && !Number.isInteger(body.hostHwnd) ? db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND host_kind = ? AND host_pid = ? AND host_hwnd IS NULL`).get(account.id, body.hostKind, body.hostPid) : void 0;
-    const existing = byHwnd ?? byHost ?? db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND shell = ? AND pid = ? AND started_at = ?`).get(account.id, body.shell, body.pid, startedAt);
-    if (existing) {
-      const updated = applyWindowIdentity(db, existing, {
-        shell: body.shell,
-        pid: body.pid,
-        startedAt,
-        label: body.label,
-        claudePid: body.claudePid ?? existing.claude_pid,
-        commandHint: body.commandHint ?? existing.command_hint,
-        hostKind: body.hostKind ?? existing.host_kind,
-        hostPid: body.hostPid ?? existing.host_pid,
-        hostHwnd: body.hostHwnd ?? existing.host_hwnd
-      });
-      const bound = reassociateClearAndBind(db, account.id, updated, {
-        sessionId: body.sessionId ?? updated.session_id,
-        pid: updated.pid,
-        claudePid: updated.claude_pid,
-        hostKind: updated.host_kind,
-        hostPid: updated.host_pid,
-        hostHwnd: updated.host_hwnd
-      });
-      return { window: toWindow(bound) };
-    }
+    const current = identity.computerId ? findScopedWindow(db, account.id, identity.computerId, identity) : null;
+    const unlabeled = !current && identity.computerId ? findScopedWindow(db, account.id, null, identity) : null;
     if (body.sessionId) {
       const taken = findBySession(db, account.id, body.sessionId);
-      if (taken) return reply.status(409).send({ error: { code: "SESSION_TAKEN", message: windowMessages.sessionTaken } });
+      const targetId = current?.id || unlabeled?.id || null;
+      if (taken && taken.id !== targetId) {
+        return reply.status(409).send({ error: { code: "SESSION_TAKEN", message: windowMessages.sessionTaken } });
+      }
     }
-    const row = {
+    if (identity.computerId) upsertComputer(db, account.id, identity.computerId, body.hostname);
+    let row = current;
+    if (!row && unlabeled) {
+      const claimed = db.prepare(`UPDATE console_windows SET computer_id = ? WHERE id = ? AND user_id = ? AND computer_id IS NULL`).run(identity.computerId, unlabeled.id, account.id);
+      if (claimed.changes === 1) row = db.prepare(`SELECT * FROM console_windows WHERE id = ?`).get(unlabeled.id);
+    }
+    const fields = {
+      shell: body.shell,
+      pid: body.pid,
+      startedAt,
+      label: body.label,
+      claudePid: body.claudePid ?? row?.claude_pid ?? null,
+      commandHint: body.commandHint ?? row?.command_hint ?? null,
+      hostKind: body.hostKind ?? row?.host_kind ?? null,
+      hostPid: body.hostPid ?? row?.host_pid ?? null,
+      hostHwnd: body.hostHwnd ?? row?.host_hwnd ?? null
+    };
+    if (row) {
+      const updated = applyWindowIdentity(db, row, fields);
+      const bound = reassociateClearAndBind(db, account.id, updated, {
+        ...identity,
+        computerId: updated.computer_id
+      });
+      return { window: toWindow(db, bound, computerDirectory(db, account.id)) };
+    }
+    const createdRow = {
       id: `wnd_${(0, import_node_crypto2.randomUUID)()}`,
       user_id: account.id,
       shell: body.shell,
@@ -47093,33 +47331,30 @@ function registerWindows(app, db, requireAccount) {
       created_at: (/* @__PURE__ */ new Date()).toISOString(),
       host_kind: body.hostKind ?? null,
       host_pid: body.hostPid ?? null,
-      host_hwnd: body.hostHwnd ?? null
+      host_hwnd: body.hostHwnd ?? null,
+      computer_id: identity.computerId
     };
     try {
       db.prepare(
         `INSERT INTO console_windows (
-          id, user_id, shell, pid, started_at, label, claude_pid, command_hint, session_id, created_at, host_kind, host_pid, host_hwnd
+          id, user_id, shell, pid, started_at, label, claude_pid, command_hint, session_id, created_at, host_kind, host_pid, host_hwnd, computer_id
         ) VALUES (
           @id, @user_id, @shell, @pid, @started_at, @label, @claude_pid, @command_hint, @session_id, @created_at,
-          @host_kind, @host_pid, @host_hwnd
+          @host_kind, @host_pid, @host_hwnd, @computer_id
         )`
-      ).run(row);
+      ).run(createdRow);
     } catch (error) {
       if (isUniqueConstraint(error)) {
         return reply.status(409).send({ error: { code: "SESSION_TAKEN", message: windowMessages.sessionTaken } });
       }
       throw error;
     }
-    const created = db.prepare(`SELECT * FROM console_windows WHERE id = ?`).get(row.id);
+    const created = db.prepare(`SELECT * FROM console_windows WHERE id = ?`).get(createdRow.id);
     const bound = reassociateClearAndBind(db, account.id, created, {
-      sessionId: body.sessionId ?? created.session_id,
-      pid: created.pid,
-      claudePid: created.claude_pid,
-      hostKind: created.host_kind,
-      hostPid: created.host_pid,
-      hostHwnd: created.host_hwnd
+      ...identity,
+      computerId: created.computer_id
     });
-    return reply.status(201).send({ window: toWindow(bound) });
+    return reply.status(201).send({ window: toWindow(db, bound, computerDirectory(db, account.id)) });
   });
   app.patch("/api/v1/windows/:id", async (request, reply) => {
     const account = await requireAccount(request, reply);
@@ -47132,6 +47367,15 @@ function registerWindows(app, db, requireAccount) {
     if (!current) return reply.status(404).send({ error: { code: "NOT_FOUND", message: windowMessages.notFound } });
     const identity = windowUpdateSchema.safeParse(request.body ?? {});
     if (identity.success) {
+      if (!identity.data.computerId || identity.data.computerId !== current.computer_id) {
+        return reply.status(409).send({
+          error: {
+            code: identity.data.computerId ? "COMPUTER_MISMATCH" : "LEGACY_CLIENT",
+            message: identity.data.computerId ? "\u8FD9\u6761\u5173\u8054\u5C5E\u4E8E\u53E6\u4E00\u53F0\u7535\u8111\u3002" : legacyClientMessage
+          }
+        });
+      }
+      upsertComputer(db, account.id, identity.data.computerId, identity.data.hostname);
       const updated2 = applyWindowIdentity(db, current, {
         shell: identity.data.shell,
         pid: identity.data.pid,
@@ -47143,10 +47387,18 @@ function registerWindows(app, db, requireAccount) {
         hostPid: identity.data.hostPid ?? current.host_pid,
         hostHwnd: identity.data.hostHwnd ?? current.host_hwnd
       });
-      return { window: toWindow(updated2) };
+      return { window: toWindow(db, updated2, computerDirectory(db, account.id)) };
     }
     const body = parseBody2(mapSchema, request.body, reply);
     if (!body) return;
+    if (!body.computerId || body.computerId !== current.computer_id) {
+      return reply.status(409).send({
+        error: {
+          code: body.computerId ? "COMPUTER_MISMATCH" : "LEGACY_CLIENT",
+          message: body.computerId ? "\u8FD9\u6761\u5173\u8054\u5C5E\u4E8E\u53E6\u4E00\u53F0\u7535\u8111\u3002" : legacyClientMessage
+        }
+      });
+    }
     if (body.sessionId) {
       const taken = findBySession(db, account.id, body.sessionId);
       if (taken && taken.id !== current.id) {
@@ -47161,13 +47413,33 @@ function registerWindows(app, db, requireAccount) {
       claudePid: updated.claude_pid,
       hostKind: updated.host_kind,
       hostPid: updated.host_pid,
-      hostHwnd: updated.host_hwnd
+      hostHwnd: updated.host_hwnd,
+      computerId: updated.computer_id
     });
-    return { window: toWindow(bound) };
+    return { window: toWindow(db, bound, computerDirectory(db, account.id)) };
   });
 }
 function findBySession(db, userId, sessionId) {
   return db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND session_id = ?`).get(userId, sessionId);
+}
+function listAccountMatches(db, userId, identity) {
+  const hostKind = identity?.hostKind || null;
+  const hostHwnd = Number.isInteger(identity?.hostHwnd) ? identity.hostHwnd : null;
+  const hostPid = Number.isInteger(identity?.hostPid) ? identity.hostPid : null;
+  if (hostKind && hostHwnd != null) {
+    return db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND host_kind = ? AND host_hwnd = ?`).all(userId, hostKind, hostHwnd);
+  }
+  if (hostKind && hostPid != null && hostHwnd == null) {
+    return db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND host_kind = ? AND host_pid = ? AND host_hwnd IS NULL`).all(userId, hostKind, hostPid);
+  }
+  if (identity?.shell && Number.isInteger(identity?.pid)) {
+    return db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND shell = ? AND pid = ? AND started_at = ?`).all(userId, identity.shell, identity.pid, identity.startedAt ?? "");
+  }
+  return [];
+}
+function findScopedWindow(db, userId, computerId, identity) {
+  const wanted = computerId || null;
+  return listAccountMatches(db, userId, identity).find((row) => (row.computer_id || null) === wanted) || null;
 }
 function matchWindowByProcess(windows, identity) {
   const list = Array.isArray(windows) ? windows : [];
@@ -47179,24 +47451,28 @@ function matchWindowByProcess(windows, identity) {
   if (hostKind && hostHwnd != null) {
     const hits = list.filter((row) => row.host_kind === hostKind && Number(row.host_hwnd) === hostHwnd);
     if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null;
   }
   if (claudePid != null) {
     const hits = list.filter((row) => Number(row.claude_pid) === claudePid);
     if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null;
   }
   if (pid != null) {
     const hits = list.filter((row) => Number(row.pid) === pid);
     if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null;
   }
   if (hostKind && hostPid != null && hostHwnd == null) {
     const hits = list.filter((row) => row.host_kind === hostKind && Number(row.host_pid) === hostPid);
     if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null;
   }
   return null;
 }
 function bindSessionToProcessWindow(db, userId, sessionId, identity) {
-  if (!sessionId) return;
-  const windows = db.prepare(`SELECT * FROM console_windows WHERE user_id = ?`).all(userId);
+  if (!sessionId || !identity?.computerId) return;
+  const windows = db.prepare(`SELECT * FROM console_windows WHERE user_id = ? AND computer_id = ?`).all(userId, identity.computerId);
   const match = matchWindowByProcess(windows, identity);
   if (!match) return;
   const taken = findBySession(db, userId, sessionId);
@@ -47211,7 +47487,8 @@ function bindSessionToProcessWindow(db, userId, sessionId, identity) {
     claudePid: identity?.claudePid ?? bound?.claude_pid,
     hostKind: identity?.hostKind ?? bound?.host_kind,
     hostPid: identity?.hostPid ?? bound?.host_pid,
-    hostHwnd: identity?.hostHwnd ?? bound?.host_hwnd
+    hostHwnd: identity?.hostHwnd ?? bound?.host_hwnd,
+    computerId: identity.computerId
   });
 }
 function applyWindowIdentity(db, current, input) {
@@ -47234,8 +47511,9 @@ function applyWindowIdentity(db, current, input) {
   );
   return db.prepare(`SELECT * FROM console_windows WHERE id = ?`).get(current.id);
 }
-function toWindow(row, presence) {
-  const resolvedPresence = presence ?? (row && row.user_id ? readDesktopPresence(row.user_id) : null);
+function toWindow(db, row, directory) {
+  const names = directory || computerDirectory(db, row.user_id);
+  const hostname = row.computer_id ? names.hostnames.get(row.computer_id) || null : null;
   return {
     id: row.id,
     shell: row.shell,
@@ -47249,7 +47527,10 @@ function toWindow(row, presence) {
     hostKind: row.host_kind,
     hostPid: row.host_pid,
     hostHwnd: row.host_hwnd,
-    windowStatus: windowStatusOf(row, resolvedPresence)
+    computerId: row.computer_id || null,
+    hostname: hostname || null,
+    computerName: displayComputerName(row.computer_id, names),
+    windowStatus: windowStatusOf(db, row)
   };
 }
 function parseBody2(schema, body, reply) {
@@ -48098,7 +48379,7 @@ async function buildApp(overrides = {}) {
   });
   const requireAccount = (request, reply) => accountFromRequest(request, reply, config, db);
   registerRelay(app, db, config, requireAccount);
-  registerWindows(app, db, requireAccount);
+  registerWindows(app, db, requireAccount, { staleMs: config.testDesktopStaleMs });
   require("./summary.cjs").registerSummary(app, db, requireAccount, {
     fixture: overrides.summaryFixture,
     fixtureSlowMs: overrides.summaryFixtureSlowMs,
