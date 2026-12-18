@@ -2,9 +2,11 @@ const { app, BrowserWindow, ipcMain } = require("electron");
 const { discoverConsoles, listLiveWindows } = require("./discovery.cjs");
 const { installPermissionRequestHook } = require("./register-hook.cjs");
 const { readCcSwitchOnce } = require("./cc-switch-import.cjs");
+const { loadOrCreateComputerId, localDiscoveryPins } = require("./computer.cjs");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
+const os = require("node:os");
 const path = require("node:path");
 const { URL } = require("node:url");
 
@@ -24,6 +26,40 @@ if (process.platform === "win32") {
 
 const DEFAULT_SERVER_URL = "http://116.62.231.3:8787";
 const HEARTBEAT_MS = 2000;
+let computerState = { computerId: "", hostname: "" };
+
+function computerFiles() {
+  const files = [path.join(app.getPath("userData"), "computer.json")];
+  const appData = process.env.APPDATA;
+  if (appData) {
+    files.push(path.join(appData, "ClaudeMessageForwarde", "computer.json"));
+    files.push(path.join(appData, "@cmf", "desktop", "computer.json"));
+  }
+  const unique = [];
+  const seen = new Set();
+  for (const file of files) {
+    const key = path.normalize(file).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(file);
+  }
+  return unique;
+}
+
+function ensureComputer() {
+  const hostname = os.hostname();
+  const computerId = loadOrCreateComputerId(computerFiles(), hostname);
+  computerState = { computerId, hostname };
+  return computerState;
+}
+
+function computerStatusFields() {
+  if (!computerState.computerId) ensureComputer();
+  return {
+    computerId: computerState.computerId,
+    hostname: computerState.hostname,
+  };
+}
 
 function sessionPath() {
   return path.join(app.getPath("userData"), "session.json");
@@ -217,13 +253,7 @@ async function listDiscoveryPins() {
     if (!session.token) return [];
     const data = await getJson(normalizeServerUrl(session.serverUrl), "/api/v1/windows", session.token);
     const windows = Array.isArray(data.windows) ? data.windows : [];
-    return windows
-      .map((row) => ({
-        hwnd: row && row.hostHwnd,
-        pid: row && row.pid,
-        claudePid: row && row.claudePid,
-      }))
-      .filter((row) => Number.isInteger(row.hwnd) && row.hwnd > 0 && (Number.isInteger(row.pid) || Number.isInteger(row.claudePid)));
+    return localDiscoveryPins(windows, computerState.computerId);
   } catch {
     return [];
   }
@@ -271,7 +301,7 @@ async function sendHeartbeat(online) {
   const session = publicSession(readSession());
   if (!session.token) return;
   if (online === false) {
-    await postDesktopStatus(session, { online: false, liveHwnds: [], livePids: [] });
+    await postDesktopStatus(session, { online: false, liveHwnds: [], livePids: [], ...computerStatusFields() });
     return;
   }
   const live = await refreshLiveWindows();
@@ -281,6 +311,7 @@ async function sendHeartbeat(online) {
     liveHwnds: live.liveHwnds,
     livePids: live.livePids,
     observedAt: live.observedAt,
+    ...computerStatusFields(),
   });
 }
 
@@ -367,6 +398,10 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    ensureComputer();
+    ipcMain.on("computer:get", (event) => {
+      event.returnValue = computerState.computerId ? computerState : ensureComputer();
+    });
     const win = createWindow();
 
     ipcMain.handle("session:get", () => publicSession(readSession()));

@@ -782,7 +782,7 @@
     const style = document.createElement("style");
     style.id = "cmf-summary-style";
     style.textContent = [
-      ".cmf-summary-slot{display:flex;flex-direction:column;flex:0 1 auto;min-width:0;min-height:0}",
+      ".cmf-summary-slot{display:flex;flex-direction:column;flex:0 0 auto;min-width:0;min-height:auto}",
       ".cmf-summary-slot:has(.cmf-summary-text.is-long){flex:1 1 auto;overflow:hidden}",
       ".cmf-summary-main{margin:0 0 12px}",
       ".cmf-section-title{font-size:15px;font-weight:600;line-height:1.4;color:#141413}",
